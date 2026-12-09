@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100d10">
+  <title>HJ2025-1D · Visor local de CONTROL IoT</title>
+  <link rel="icon" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./assets/css/twin-preview.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+  <script type="module" src="./assets/js/twin/twin-preview.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./">CONTROL<span> IoT</span></a>
+    <span class="activity">Actividad 5.4 <span aria-hidden="true">/</span> Fase B</span>
+  </header>
+  <main>
+    <header class="intro">
+      <div>
+        <p class="eyebrow">Gemelo digital</p>
+        <h1>HJ2025-1D</h1>
+        <p class="subtitle">Mini montacargas RC</p>
+      </div>
+      <p class="chip"><span aria-hidden="true"></span> DEMO local</p>
+    </header>
+    <section class="workspace" aria-label="Inspección del modelo">
+      <div class="viewer">
+        <div class="stage" id="stage">
+          <div class="canvas-host" id="canvas-host"></div>
+          <p class="view-title" id="view-title" aria-live="polite">Isométrica</p>
+          <button type="button" class="demo-stop" id="demo-stop" data-demo-stop aria-keyshortcuts="Escape" disabled>
+            <span aria-hidden="true"></span> DETENER
+          </button>
+          <span class="horn-indicator" id="demo-horn" role="status" hidden>Claxon</span>
+          <div class="toolbar" role="group" aria-label="Herramientas de cámara">
+            <button type="button" id="zoom-out" aria-label="Alejar" title="Alejar" disabled>−</button>
+            <button type="button" id="zoom-in" aria-label="Acercar" title="Acercar" disabled>+</button>
+            <button type="button" id="reset" class="word-button" disabled>Restablecer</button>
+            <button type="button" id="fullscreen" aria-label="Pantalla completa" title="Pantalla completa" hidden>
+              <span class="fullscreen-icon" aria-hidden="true"></span>
+            </button>
+          </div>
+          <p id="viewer-status" class="viewer-status" role="status">Cargando el modelo…</p>
+          <noscript><p class="viewer-status">Activa JavaScript para abrir el visor.</p></noscript>
+        </div>
+        <p class="interaction" id="interaction">Arrastra o usa las flechas para orbitar. Rueda o pellizca para acercar.</p>
+        <section class="demo-panel" id="demo-panel" aria-labelledby="demo-heading">
+          <header class="demo-heading">
+            <h2 id="demo-heading">Mandos DEMO</h2>
+            <div class="demo-heading-actions">
+              <button type="button" class="demo-center" id="demo-center" disabled>Centrar réplica</button>
+              <button type="button" class="demo-stop" data-demo-stop aria-label="Detener simulación" disabled>
+                <span aria-hidden="true"></span> DETENER
+              </button>
+            </div>
+          </header>
+          <fieldset class="demo-controls" aria-label="Comandos simulados" disabled>
+            <div class="direction-pad" role="group" aria-label="Ocho direcciones">
+              <button type="button" data-command="5" aria-label="Avanzar a la izquierda" title="Avanzar a la izquierda">↖</button>
+              <button type="button" data-command="1" aria-label="Avanzar" title="Avanzar">↑</button>
+              <button type="button" data-command="9" aria-label="Avanzar a la derecha" title="Avanzar a la derecha">↗</button>
+              <button type="button" data-command="4" aria-label="Girar a la izquierda" title="Girar a la izquierda">←</button>
+              <button type="button" data-command="8" aria-label="Girar a la derecha" title="Girar a la derecha">→</button>
+              <button type="button" data-command="6" aria-label="Retroceder a la izquierda" title="Retroceder a la izquierda">↙</button>
+              <button type="button" data-command="2" aria-label="Retroceder" title="Retroceder">↓</button>
+              <button type="button" data-command="10" aria-label="Retroceder a la derecha" title="Retroceder a la derecha">↘</button>
+            </div>
+            <div class="demo-settings">
+              <div class="demo-duration">
+                <label for="demo-duration">Duración de dirección</label>
+                <input id="demo-duration" type="number" inputmode="numeric" value="1000" step="1" required>
+                <span>ms</span>
+              </div>
+              <div class="demo-auxiliary" role="group" aria-label="Funciones auxiliares">
+                <button type="button" data-command="16" aria-pressed="false">Luces</button>
+                <button type="button" data-command="32" aria-pressed="false">Velocidad <small>Normal</small></button>
+                <button type="button" data-command="128">Claxon</button>
+                <button type="button" data-command="64">DEMO original <small>Estimada</small></button>
+              </div>
+            </div>
+          </fieldset>
+          <dl class="demo-metrics">
+            <div><dt>Estado</dt><dd id="demo-status" role="status">Detenido</dd></div>
+            <div><dt>Último comando</dt><dd id="demo-last">—</dd></div>
+            <div><dt>Restante</dt><dd id="demo-remaining">0.0 s</dd></div>
+            <div><dt>Velocidad estimada</dt><dd id="demo-speed">0.0 cm/s</dd></div>
+            <div><dt>FPS</dt><dd id="demo-fps">—</dd></div>
+          </dl>
+        </section>
+      </div>
+      <aside class="inspector">
+        <section aria-labelledby="views-heading">
+          <h2 id="views-heading">Vistas del modelo</h2>
+          <div class="views" role="group" aria-labelledby="views-heading">
+            <button type="button" data-view="orbit" aria-pressed="true" disabled>Isométrica</button>
+            <button type="button" data-view="front" aria-pressed="false" disabled>Frontal</button>
+            <button type="button" data-view="rear" aria-pressed="false" disabled>Trasera</button>
+            <button type="button" data-view="left" aria-pressed="false" disabled>Izquierda</button>
+            <button type="button" data-view="right" aria-pressed="false" disabled>Derecha</button>
+            <button type="button" data-view="top" aria-pressed="false" disabled>Superior</button>
+            <button type="button" data-view="bottom" aria-pressed="false" disabled>Inferior</button>
+          </div>
+        </section>
+        <section class="dimensions" aria-labelledby="dimensions-heading">
+          <h2 id="dimensions-heading">Dimensiones nominales</h2>
+          <dl>
+            <div><dt>Longitud total</dt><dd>125 <span>mm</span></dd></div>
+            <div><dt>Anchura</dt><dd>35 <span>mm</span></dd></div>
+            <div><dt>Altura</dt><dd>60 <span>mm</span></dd></div>
+          </dl>
+          <p class="note">Medidas comerciales. Comparación física pendiente.</p>
+        </section>
+      </aside>
+    </section>
+    <footer><span>CONTROL IoT · RC-IOT-001</span><span>Pose estimada · Three.js</span></footer>
+  </main>
+</body>
+</html>

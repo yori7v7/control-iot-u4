@@ -1,8 +1,12 @@
 # Control IoT · Actividad 4.3
 
-Portal web de **Administración, Control y Monitoreo** para el proyecto IoT de la grúa RC HJ2025-1D. La versión publicada incorpora inventario, asignaciones, sesiones por rol, exhibición temporal, DEMOS privadas y de fábrica, reservas y auditoría.
+Portal web de **Administración, Control y Monitoreo** para el proyecto IoT del montacargas RC HJ2025-1D. La versión publicada incorpora inventario, asignaciones, sesiones por rol, exhibición temporal, DEMOS privadas y de fábrica, reservas y auditoría.
 
 [Abrir el portal en GitHub Pages](https://yori7v7.github.io/control-iot-u4/) · [Guía 4.3](assets/docs/4.3/README.md) · [Repositorio del backend](https://github.com/yori7v7/vehiculo_iot_api_dev) · [API de producción](https://100-30-4-62.nip.io/) · [Swagger](https://100-30-4-62.nip.io/docs)
+
+## Actividad 5.4 · Gemelo digital y DEMO local
+
+Desde este worktree ejecuta `npm.cmd ci` y luego `npm.cmd start`. En el visor HJ2025-1D puedes inspeccionar la réplica en seis vistas y probar los trece comandos del DEMO local. [Visor local](http://127.0.0.1:4173/control-iot-u4/gemelo-local.html) · [Guía, pruebas y revisión física pendiente](assets/docs/5.4/README.md)
 
 ## Acceso y uso
 
@@ -24,7 +28,7 @@ En **Administración → Modelos y capacidades**, **Actualizar modelo** guarda l
 
 ## Arquitectura y POO
 
-GitHub Pages sirve `index.html`, los estilos de `assets/css/` y los módulos ES6 de `assets/js/`. El navegador llega a FastAPI a través de Caddy en EC2 mediante HTTPS y WSS. FastAPI aplica permisos y persiste en RDS MySQL 8.4.9, donde la migración 004 añadió la habilitación por capacidad. El equipo físico recibe órdenes por un canal WSS separado. La única grúa física integra un ESP8266 NodeMCU, un 74HC595 y ocho PC817. [Guía técnica del backend](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/main/docs/4.3/README.md)
+GitHub Pages sirve `index.html`, los estilos de `assets/css/` y los módulos ES6 de `assets/js/`. El navegador llega a FastAPI a través de Caddy en EC2 mediante HTTPS y WSS. FastAPI aplica permisos y persiste en RDS MySQL 8.4.9, donde la migración 004 añadió la habilitación por capacidad. El equipo físico recibe órdenes por un canal WSS separado. El montacargas físico integra un ESP8266 NodeMCU, un 74HC595 y ocho PC817. [Guía técnica del backend](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/main/docs/4.3/README.md)
 
 | Capa del navegador | Responsabilidad |
 | --- | --- |

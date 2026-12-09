@@ -8,9 +8,14 @@
     "test": "node --test assets/tests/*.test.js",
     "test:browser": "playwright test"
   },
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@playwright/test": "1.65.0",
     "axe-core": "4.11.1"
+  },
+  "dependencies": {
+    "three": "0.180.0"
   }
 }
