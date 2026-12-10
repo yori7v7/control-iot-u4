@@ -41,6 +41,7 @@ export function mountTwinEmbed(host) {
     if (!renderer || (document.hidden && evidence === 'Simulación') || !Object.hasOwn(TWIN_COMMANDS, code)) return;
     if (isTwinDirection(code) && (!Number.isInteger(durationMs) || durationMs < TIMED.minDurationMs ||
         durationMs > TIMED.extendedDurationMs)) return;
+    if (code === 64 && motion.advance().state === 'demostracion') return;
     origin = evidence;
     lastLabel = formatCommandName(TWIN_COMMANDS[code]);
     paint(motion.dispatch(code, { durationMs, confirmed }));

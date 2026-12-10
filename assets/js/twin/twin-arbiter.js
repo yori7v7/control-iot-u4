@@ -65,6 +65,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
         if (held) source.heldDirection = code;
         return true;
       }
+      if (code === 64 && motion.advance().state === 'demostracion') return false;
       const state = motion.dispatch(code, { durationMs: held ? TWIN_MOTION_LIMITS.maxDurationMs : durationMs });
       if (isTwinDirection(code) || code === 64) heldMotion = held;
       if (held) source.heldDirection = code;

@@ -116,6 +116,25 @@ test('un recorrido programado usa el mismo reloj y se distingue del código 64',
   assert.equal(source.send(1), false);
 });
 
+test('las cuatro modalidades registran una sola activación local de DEMO original por ejecución', () => {
+  for (const mode of ['manual', 'gestures', 'sensors', 'voice']) {
+    const { arbiter, motion, commands, tick } = setup();
+    let source;
+    arbiter.select(mode, value => { source = value; });
+    assert.equal(source.send(64), true);
+    tick(1400);
+    assert.equal(source.send(64), false);
+    assert.equal(motion.snapshot().remainingMs, 2600);
+    assert.deepEqual(commands, [64]);
+    source.send(0);
+    assert.equal(motion.snapshot().pending, false);
+    assert.equal(source.send(64), true);
+    tick(4000);
+    assert.equal(motion.snapshot().state, 'finalizado');
+    assert.deepEqual(commands, [64, 0, 64]);
+  }
+});
+
 test('el límite local extendido permite los diez segundos sin vencer antes por espacio', () => {
   const { arbiter, motion, model, tick } = setup();
   let source;

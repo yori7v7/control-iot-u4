@@ -8,6 +8,12 @@ Con el despacho IoT inhibido, inmoviliza el chasis con las ruedas libres y usa l
 
 La comprobación anterior determina el comportamiento del mando y del vehículo original. Un bloqueo físico de Q6 solo puede levantarse después de demostrar la cancelación en la cadena IoT, incluida la pérdida de sesión o de enlace. La simulación del comando 64 queda disponible en las cuatro aplicaciones.
 
+El operador observó aproximadamente 15 segundos de secuencia autónoma y pudo interrumpirla con CLAXON en las distintas fases que probó. Queda pendiente comprobar la pérdida de señal del mando y la pérdida del enlace del ESP8266.
+
+El [parche de banco Q6](q6-bench.patch) añade una compilación `IOT43_Q6_BENCH` que registra en COM4 un único pulso Q6 nominal de 300 ms mediante el comando local `6`, previo turno vigente y salidas libres. Usa el temporizador de 10 ms existente. DETENER, la pérdida del enlace, el vencimiento del watchdog y un plazo de respaldo de 20 s solicitan un pulso local de CLAXON con una transición por cero. El backend conserva bloqueado Q6. El comando USB de banco carece de registro REST, RDS y ACK de 64.
+
+Con el chasis inmovilizado y las ruedas libres, arma CONTROL y envía `6` una vez en el monitor serie. Comprueba que el botón DETENER de CONTROL interrumpe la secuencia. En otro intento, corta únicamente la conexión Wi-Fi del ESP8266 con la alimentación USB, el transmisor y el vehículo encendidos. Las ruedas deben parar y permanecer quietas al recuperar la conexión. Si cualquiera de las dos maniobras falla, corta la alimentación del montacargas y conserva el bloqueo remoto. Registra por separado el efecto de apagar el mando original mientras el vehículo sigue encendido.
+
 ## Actualización de duración
 
 El POST de movimientos ya admite modalidad y duración. La actualización valida el plazo con los límites instalados y publica la duración autorizada en el evento WSS de registro lógico. Los clientes antiguos todavía pueden registrar órdenes sin plazo. En ese caso MONITOREO muestra el evento. Para control físico, ambas ventanas usan la duración de la trama asociada al ACK firmado y muestran la pose estimada.

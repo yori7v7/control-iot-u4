@@ -291,6 +291,8 @@ test('laptop y observador requieren ACK físico y STOP físico se adelanta al PO
   await monitor.open();
   assert.equal(monitor.sync.arm(), false);
   assert.equal(await control.sync.arm(), true);
+  assert.equal(control.sync.send(64, 300, 'manual'), false);
+  assert.deepEqual(control.writes, []);
   assert.equal(control.sync.send(5, 10000, 'voice'), true);
   await settle();
   assert.deepEqual(control.writes[0].physical, { permiso_control: control.permit, duracion_ms: 10000, modalidad: 'voz' });
