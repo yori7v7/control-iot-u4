@@ -1,0 +1,216 @@
+import { expect, test } from '@playwright/test';
+import { FIST, INDEX, hand } from './twin-gesture-fixture.js';
+
+const path = '/control-iot-u4/';
+const modality = page => page.getByLabel('Modalidad', { exact: true });
+const state = page => page.locator('[data-twin-state]');
+const stop = page => page.locator('#stop');
+test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } });
+
+async function open(page) {
+  await page.goto(path);
+  await expect(page.locator('.twin-canvas canvas')).toBeVisible();
+  await expect(stop(page)).toBeEnabled();
+}
+
+test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado', async ({ page, baseURL }) => {
+  const traffic = [];
+  page.on('request', request => {
+    if (new URL(request.url()).origin !== baseURL || ['fetch', 'xhr'].includes(request.resourceType()) || request.method() !== 'GET') traffic.push(request.url());
+  });
+  page.on('websocket', socket => traffic.push(socket.url()));
+  await open(page);
+  await expect(page.getByText('REAL desarmado', { exact: true })).toBeVisible();
+  await expect(page.locator('#api-indicator strong')).toHaveText('No requerido');
+  await expect(page.locator('[data-command="AVANZAR"]')).toBeInViewport();
+  await page.locator('#joystick').focus();
+  await page.keyboard.down('ArrowUp');
+  await expect(state(page)).toHaveText('Avanzar');
+  await page.keyboard.up('ArrowUp');
+  await expect(state(page)).toHaveText('Detenido');
+  await page.locator('[data-command="DEMO_ORIGINAL"]').click();
+  await expect(state(page)).toHaveText('DEMO original estimada');
+  await page.getByRole('button', { name: 'Ejecutar DEMO programada' }).click();
+  await expect(state(page)).toHaveText('Recorrido de práctica');
+  await stop(page).click();
+  await page.locator('[data-command="AVANZAR_IZQUIERDA"]').click();
+  await expect(state(page)).toHaveText('Avanzar a la izquierda');
+  const canvas = await page.locator('.twin-canvas canvas').elementHandle();
+  await page.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: 'Monitoreo del gemelo' })).toBeVisible();
+  expect(await canvas.evaluate(node => node === document.querySelector('#twin-monitor-host canvas'))).toBeTruthy();
+  await expect(state(page)).toHaveText('Detenido');
+  await expect(page.locator('.twin-events')).toContainText('Avanzar a la izquierda');
+  await expect(modality(page)).toBeHidden();
+  await page.getByRole('link', { name: 'Control', exact: true }).first().click();
+  await expect(page.locator('#twin-control-host canvas')).toBeVisible();
+  expect(await canvas.evaluate(node => node === document.querySelector('#twin-control-host canvas'))).toBeTruthy();
+  expect(traffic).toEqual([]);
+});
+
+test('voz graba audio multipart, exige confirmación y descarta resultados después de STOP o cambio', async ({ page }) => {
+  const reply = { valido: true, transcripcion: 'Avanza a la izquierda durante diez segundos', codigo: 5, duracion_ms: 10000 };
+  let calls = 0;
+  let release;
+  await page.route('**/voice/lab/health', route => route.fulfill({ json: {
+    status: 'ok', providers: { groq: { configurado: true } },
+  } }));
+  await page.route('**/voice/lab/interpret', async route => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers()['content-type']).toMatch(/^multipart\/form-data;/);
+    const body = request.postDataBuffer().toString('latin1');
+    expect(body).toContain('name="audio"; filename="voz.');
+    expect(body).toMatch(/name="proveedor"\r\n\r\ngroq/);
+    expect(body).toMatch(/name="modo"\r\n\r\nextendido/);
+    if (++calls > 1) await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: reply }).catch(() => {});
+  });
+  await open(page);
+  await modality(page).selectOption('voice');
+  const record = page.getByRole('button', { name: 'Grabar audio', exact: true });
+  const finish = page.getByRole('button', { name: 'Interpretar audio', exact: true });
+  const confirm = page.getByRole('button', { name: 'Confirmar orden', exact: true });
+  async function recordSample() {
+    await record.click();
+    await expect(page.locator('[data-voice-countdown]')).toHaveText(/0\.[1-9] s de audio/);
+    await finish.click();
+  }
+  await recordSample();
+  await expect(confirm).toBeEnabled();
+  await expect(state(page)).toHaveText('Detenido');
+  await confirm.click();
+  await expect(state(page)).toHaveText('Avanzar a la izquierda');
+  await expect(page.locator('[data-twin-time]')).toHaveText(/^(10\.0|9\.\d) s$/);
+  await expect(confirm).toBeDisabled();
+  await recordSample();
+  await expect.poll(() => calls).toBe(2);
+  await stop(page).click();
+  release();
+  await expect(state(page)).toHaveText('Detenido');
+  await expect(confirm).toBeDisabled();
+  await recordSample();
+  await expect.poll(() => calls).toBe(3);
+  await modality(page).selectOption('manual');
+  release();
+  await expect(state(page)).toHaveText('Detenido');
+});
+
+test('voz caída deja los mandos DEMO disponibles y marca la prueba textual', async ({ page }) => {
+  await page.route('**/voice/lab/health', route => route.fulfill({ status: 503, json: {} }));
+  await open(page);
+  await modality(page).selectOption('voice');
+  await expect(page.locator('[data-voice-health]')).toContainText('no disponible');
+  await expect(page.locator('[data-record]')).toBeDisabled();
+  await page.locator('[data-transcript]').fill('Retrocede durante tres segundos hacia la derecha');
+  await page.locator('[data-propose]').click();
+  await expect(page.locator('[data-voice-status]')).toContainText('Prueba textual limitada');
+  await expect(page.locator('[data-confirm]')).toBeEnabled();
+  await modality(page).selectOption('manual');
+  await page.locator('[data-command="AVANZAR"]').click();
+  await expect(state(page)).toHaveText('Avanzar');
+});
+
+test('el giroscopio calibra por muestras, requiere habilitación y se detiene al liberar', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(screen.orientation, 'type', { value: 'portrait-primary' });
+  });
+  await open(page);
+  await modality(page).selectOption('sensors');
+  await page.getByRole('button', { name: 'Activar sensores' }).click();
+  async function send(beta, gamma) {
+    await page.evaluate(async ([beta, gamma]) => {
+      for (let index = 0; index < 11; index++) {
+        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }));
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+    }, [beta, gamma]);
+  }
+  await send(0, 0);
+  await page.getByRole('button', { name: 'Calibrar neutral' }).click();
+  await send(0, 0);
+  const hold = page.getByRole('button', { name: 'Mantén pulsado para mover' });
+  await expect(hold).toBeEnabled();
+  await hold.focus();
+  await page.keyboard.down('Space');
+  await expect(hold).toHaveAttribute('aria-pressed', 'true');
+  await send(-30, 20);
+  await expect(state(page)).toHaveText('Avanzar a la derecha');
+  await page.keyboard.up('Space');
+  await expect(state(page)).toHaveText('Detenido');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await send(0, 0);
+  await hold.scrollIntoViewIfNeeded();
+  const touch = await page.context().newCDPSession(page);
+  const box = await hold.boundingBox();
+  await touch.send('Input.dispatchTouchEvent', {
+    type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+  });
+  await expect(hold).toHaveAttribute('aria-pressed', 'true');
+  await send(20, 0);
+  await expect(state(page)).toHaveText('Retroceder');
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(state(page)).toHaveText('Detenido');
+  await touch.detach();
+  await modality(page).selectOption('manual');
+  await send(-30, 20);
+  await expect(state(page)).toHaveText('Detenido');
+});
+
+test.describe('cámara y gestos', () => {
+  test('la cámara se calibra con el reconocedor 5.1 y libera el flujo al cambiar de modalidad', async ({ page }) => {
+    await page.route('**/vendor/mediapipe/vision_bundle.mjs', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `export const FilesetResolver = { forVisionTasks: async () => ({}) };
+        export const HandLandmarker = { createFromOptions: async () => ({
+          detectForVideo() {
+            const hands = window.hands || [];
+            return { landmarks: hands.map(hand => hand.landmarks), worldLandmarks: hands.map(hand => hand.world),
+              handedness: hands.map(hand => [{ categoryName: hand.label, score: hand.score }]) };
+          }, close() { window.detectorClosed = true; }
+        }) };`,
+    }));
+    await open(page);
+    await modality(page).selectOption('gestures');
+    await page.getByRole('button', { name: 'Activar cámara' }).click();
+    await expect(page.getByRole('button', { name: 'Cerrar cámara' })).toBeVisible();
+    const video = page.locator('[data-twin-panel="gestures"] video');
+    const aspect = await video.evaluate(node => node.videoWidth / node.videoHeight);
+    const right = hand('Right', FIST, { aspect });
+    const left = hand('Left', FIST, { aspect });
+    const up = hand('Right', INDEX, { aspect });
+    const across = hand('Right', INDEX, { aspect, direction: 90 });
+    const status = page.locator('[data-twin-panel="gestures"] [role=status]');
+    const feed = hands => page.evaluate(value => { window.hands = value; }, hands);
+    async function calibrate() {
+      await page.getByRole('button', { name: 'Calibrar manos' }).click();
+      for (const [index, shape] of [right, left, up, across].entries()) {
+        await feed([shape]);
+        if (index < 3) await expect(status).toContainText(`Paso ${index + 2}/4`);
+      }
+      await expect(status).toContainText('Calibración lista');
+    }
+    await calibrate();
+    await calibrate();
+    await feed([across, left]);
+    await expect(page.locator('[data-hand-count]')).toHaveText('42 / 42 landmarks');
+    await expect(state(page)).toHaveText('Derecha');
+    await page.getByLabel('Ver como espejo').uncheck();
+    await expect(page.locator('.twin-hand-view')).not.toHaveClass(/mirrored/);
+    await feed([]);
+    await expect(page.locator('[data-hand-count]')).toHaveText('0 / 42 landmarks');
+    await expect(state(page)).toHaveText('Detenido');
+    await feed([across, left]);
+    await expect(page.locator('[data-hand-count]')).toHaveText('42 / 42 landmarks');
+    await feed([right, left]);
+    await expect(state(page)).toHaveText('Detenido');
+    await page.getByRole('button', { name: 'Cerrar cámara' }).click();
+    await expect(video).toBeHidden();
+    await page.getByRole('button', { name: 'Activar cámara' }).click();
+    await expect(video).toBeVisible();
+    await calibrate();
+    await modality(page).selectOption('manual');
+    expect(await video.evaluate(node => node.srcObject === null)).toBeTruthy();
+    expect(await page.evaluate(() => window.detectorClosed)).toBeTruthy();
+  });
+});

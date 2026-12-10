@@ -18,6 +18,7 @@ export const TWIN_MOTION_LIMITS = Object.freeze({
   defaultDurationMs: 1000,
   minDurationMs: 100,
   maxDurationMs: 5000,
+  extendedDurationMs: 10000,
   maxDeltaMs: 50,
   interruptGapMs: 250,
   travelRadiusMeters: 0.25,
@@ -35,10 +36,10 @@ const turnRadiusMeters = 0.085;
 const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 const limits = TWIN_MOTION_LIMITS;
 
-function makeOrder(steps, now, demo = false) {
+function makeOrder(steps, now, kind = 'movimiento') {
   let until = now;
   const timeline = steps.map(([code, duration]) => ({ code, until: until += duration }));
-  return { timeline, until, demo };
+  return { timeline, until, kind };
 }
 
 function velocities(code, fast) {
@@ -52,7 +53,10 @@ function velocities(code, fast) {
  * Holds one bounded, local order and applies it to a neutral forklift Group.
  * A caller admits commands and drives advance() with one monotonic clock.
  */
-export function createTwinMotion(model, { clock = () => performance.now() } = {}) {
+export function createTwinMotion(model, {
+  clock = () => performance.now(), maxDurationMs = TWIN_MOTION_LIMITS.maxDurationMs,
+  travelRadiusMeters = TWIN_MOTION_LIMITS.travelRadiusMeters, maxHornMs = TWIN_MOTION_LIMITS.hornMs,
+} = {}) {
   const origin = model.position.clone();
   const heading = model.rotation.y;
   const wheels = ['front', 'rear'].flatMap(axle => ['left', 'right'].map(side => {
@@ -75,7 +79,7 @@ export function createTwinMotion(model, { clock = () => performance.now() } = {}
     const { linear, angular } = velocities(code, fast);
     const horn = hornUntil > now;
     return {
-      state: order ? (order.demo ? 'demostracion' : 'movimiento') : idleState,
+      state: order?.kind ?? idleState,
       pending: Boolean(order || horn),
       code,
       lastCode,
@@ -102,7 +106,7 @@ export function createTwinMotion(model, { clock = () => performance.now() } = {}
     const distance = linear * seconds * (halfTurn === 0 ? 1 : Math.sin(halfTurn) / halfTurn);
     const x = model.position.x + distance * Math.sin(middle);
     const z = model.position.z + distance * Math.cos(middle);
-    if (Math.hypot(x - origin.x, z - origin.z) > limits.travelRadiusMeters) return false;
+    if (Math.hypot(x - origin.x, z - origin.z) > travelRadiusMeters) return false;
 
     model.position.x = x;
     model.position.z = z;
@@ -137,7 +141,7 @@ export function createTwinMotion(model, { clock = () => performance.now() } = {}
         if (cursor === end) break;
       }
       if (order && now >= order.until) {
-        idleState = order.demo ? 'finalizado' : 'vencido';
+        idleState = order.kind === 'movimiento' ? 'vencido' : 'finalizado';
         order = null;
       }
     }
@@ -156,16 +160,31 @@ export function createTwinMotion(model, { clock = () => performance.now() } = {}
     const { durationMs = limits.defaultDurationMs } = options ?? {};
     const directional = Object.hasOwn(directions, code);
     if (directional && (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs ||
-      durationMs > limits.maxDurationMs)) throw new RangeError('Duración de movimiento fuera de rango');
+      durationMs > maxDurationMs)) throw new RangeError('Duración de movimiento fuera de rango');
 
     advance();
-    if (code === 64 && order?.demo) return snapshot();
+    if (code === 64 && order?.kind === 'demostracion') return snapshot();
     if (directional) order = makeOrder([[code, durationMs]], now);
-    if (code === 64) order = makeOrder(demoSteps, now, true);
+    if (code === 64) order = makeOrder(demoSteps, now, 'demostracion');
     if (code === 16) lights = !lights;
     if (code === 32) fast = !fast;
-    if (code === 128 && hornUntil <= now) hornUntil = now + limits.hornMs;
+    if (code === 128 && hornUntil <= now) {
+      const pulse = options?.durationMs;
+      hornUntil = now + (Number.isInteger(pulse) && pulse > 0 ? Math.min(pulse, maxHornMs) : limits.hornMs);
+    }
     lastCode = code;
+    return snapshot();
+  }
+
+  function playProgram(steps) {
+    if (!Array.isArray(steps) || !steps.length || steps.length > 48 || steps.some(step =>
+      !Array.isArray(step) || step.length !== 2 || !Number.isInteger(step[0]) ||
+      (step[0] !== 0 && !Object.hasOwn(directions, step[0])) || !Number.isInteger(step[1]) ||
+      step[1] <= 0 || step[1] > maxDurationMs) || steps.reduce((sum, [, duration]) => sum + duration, 0) > 60000) {
+      throw new RangeError('Secuencia local inválida');
+    }
+    advance();
+    order = makeOrder(steps, now, 'programa');
     return snapshot();
   }
 
@@ -182,5 +201,5 @@ export function createTwinMotion(model, { clock = () => performance.now() } = {}
     return true;
   }
 
-  return { dispatch, advance, snapshot, interrupt, resetPose };
+  return { dispatch, advance, snapshot, playProgram, interrupt, resetPose };
 }

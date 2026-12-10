@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#100d10">
   <meta name="description" content="Consola de control y monitoreo del vehículo IoT.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://100-30-4-62.nip.io wss://100-30-4-62.nip.io http://127.0.0.1:8043 ws://127.0.0.1:8043; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-gh7NRJ7MEWdYUGMcXx0SUMJY93gUi2UqlztG1amlvwA=' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://100-30-4-62.nip.io wss://100-30-4-62.nip.io http://127.0.0.1:8043 ws://127.0.0.1:8043; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Control IoT · Consola vehicular</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./assets/css/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="./assets/css/app.css">
   <link rel="stylesheet" href="./assets/css/platform43.css">
+  <link rel="stylesheet" href="./assets/css/twin-console.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
   <script type="module" src="./assets/js/app.js"></script>
 </head>
 <body>
@@ -85,6 +87,7 @@
     <span id="platform-time" hidden></span>
     <section class="platform-view" id="platform-view" aria-label="Área de trabajo" tabindex="0" hidden></section>
     <div class="dashboard" id="control-view">
+      <div id="twin-control-host" hidden></div>
       <section class="drive-panel" aria-labelledby="drive-title">
         <div class="panel-heading">
           <h2 id="drive-title" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="./assets/icons.svg#joystick"/></svg>Control manual</h2>
@@ -165,6 +168,7 @@
     </div>
 
     <section class="monitor-view" id="monitor-view" aria-labelledby="monitor-title" hidden>
+      <div id="twin-monitor-host" hidden></div>
       <div class="monitor-report">
         <div class="monitor-heading">
           <div>
@@ -230,6 +234,126 @@
       <button class="btn btn-quiet" id="views-vehicle-detail" type="button" aria-controls="vehicle-detail">Información del vehículo</button>
     </div>
   </nav>
+
+  <template id="twin-console-template">
+    <section class="twin-console" aria-label="Gemelo digital y operación local">
+      <header class="twin-console-head">
+        <div>
+          <h2 id="twin-title" tabindex="-1">Control del gemelo</h2>
+          <p>HJ2025-1D <span aria-hidden="true">·</span> RC-IOT-001</p>
+        </div>
+        <p class="twin-mode"><strong>DEMO local</strong><span>REAL desarmado</span></p>
+      </header>
+      <div class="twin-console-grid">
+        <section class="twin-canvas-card" aria-label="Vista tridimensional">
+          <div class="twin-canvas"></div>
+          <p class="twin-canvas-status" role="status">Cargando modelo…</p>
+          <p class="twin-claxon" role="status" hidden>Claxon</p>
+          <div class="twin-camera-tools" role="group" aria-label="Cámara del gemelo">
+            <select aria-label="Vista del modelo" class="form-select form-select-sm" data-camera-view>
+              <option value="orbit">Isométrica</option>
+              <option value="front">Frontal</option><option value="rear">Trasera</option>
+              <option value="left">Izquierda</option><option value="right">Derecha</option>
+              <option value="top">Superior</option><option value="bottom">Inferior</option>
+            </select>
+            <button class="btn btn-quiet" type="button" data-camera-zoom="out" aria-label="Alejar">−</button>
+            <button class="btn btn-quiet" type="button" data-camera-zoom="in" aria-label="Acercar">+</button>
+            <button class="btn btn-quiet" type="button" data-camera-reset aria-label="Restablecer vista" title="Restablecer vista">
+              <span class="twin-reset-label">Restablecer vista</span><span class="twin-reset-icon" aria-hidden="true">↺</span>
+            </button>
+            <button class="btn btn-quiet" type="button" data-camera-full aria-label="Pantalla completa" title="Pantalla completa" hidden>⛶</button>
+            <button class="btn btn-stop twin-full-stop" type="button" data-full-stop>Detener simulación</button>
+          </div>
+        </section>
+        <div class="twin-dock">
+          <section class="twin-inputs" aria-label="Modalidad y mandos">
+            <div class="twin-input-head">
+              <label for="twin-modality">Modalidad</label>
+              <select id="twin-modality" class="form-select">
+                <option value="manual">Joystick y teclado</option>
+                <option value="gestures">Gestos</option>
+                <option value="sensors">Giroscopio</option>
+                <option value="voice">Voz</option>
+              </select>
+            </div>
+            <section data-twin-panel="manual" aria-label="Joystick, teclado, ratón y toque"></section>
+            <section data-twin-panel="gestures" class="twin-input-detail" aria-label="Control por gestos" hidden>
+              <div class="twin-hand-view" hidden>
+                <video playsinline muted aria-label="Vista local de la cámara"></video>
+                <canvas aria-hidden="true"></canvas>
+                <span data-hand-count>0 / 42 landmarks</span>
+              </div>
+              <div class="twin-actions">
+                <button class="btn btn-outline-panel" type="button" data-camera>Activar cámara</button>
+                <button class="btn btn-quiet" type="button" data-calibrate disabled>Calibrar manos</button>
+              </div>
+              <div class="twin-actions">
+                <label class="twin-check"><input type="checkbox" data-mirror-view checked> Ver como espejo</label>
+                <label class="twin-check"><input type="checkbox" data-mirrored> Origen ya espejado</label>
+              </div>
+              <progress data-calibration-progress max="1" value="0" aria-label="Progreso del paso de calibración" hidden></progress>
+              <p role="status">Activa la cámara y calibra ambas manos.</p>
+              <p>Índice derecho para direcciones. Mano izquierda cerrada para habilitar la dirección y ambos puños para detener.</p>
+            </section>
+            <section data-twin-panel="sensors" class="twin-input-detail" aria-label="Control por giroscopio" hidden>
+              <div class="twin-actions">
+                <button class="btn btn-outline-panel" type="button" data-sensor>Activar sensores</button>
+                <button class="btn btn-quiet" type="button" data-calibrate disabled>Calibrar neutral</button>
+              </div>
+              <button class="btn btn-primary-panel twin-hold" type="button" data-hold aria-pressed="false" disabled>Mantén pulsado para mover</button>
+              <div class="twin-actions" role="group" aria-label="Auxiliares del giroscopio">
+                <button class="btn btn-quiet" type="button" data-sensor-code="16">Luces</button>
+                <button class="btn btn-quiet" type="button" data-sensor-code="32">Velocidad</button>
+                <button class="btn btn-quiet" type="button" data-sensor-code="64">DEMO original</button>
+                <button class="btn btn-quiet" type="button" data-sensor-code="128">Claxon</button>
+              </div>
+              <p role="status">Activa los sensores con el teléfono en vertical.</p>
+              <p>Inclina el teléfono para mover. Gira en sentido horario para claxon o antihorario para luces.</p>
+            </section>
+            <section data-twin-panel="voice" class="twin-input-detail" aria-label="Control por voz" hidden>
+              <p data-voice-health role="status">Comprobando servicio de voz…</p>
+              <label for="twin-voice-mode">Duración de voz</label>
+              <div class="twin-actions">
+                <select id="twin-voice-mode" class="form-select" data-voice-mode>
+                  <option value="academico">Académico</option><option value="extendido" selected>Extendido</option>
+                </select>
+                <button class="btn btn-quiet" type="button" data-check-voice>Comprobar servicio</button>
+              </div>
+              <canvas class="twin-waveform" width="420" height="36" data-waveform aria-label="Forma de onda del micrófono"></canvas>
+              <div class="twin-actions">
+                <button class="btn btn-outline-panel" type="button" data-record disabled>Grabar audio</button>
+                <button class="btn btn-quiet" type="button" data-finish-recording disabled>Interpretar audio</button>
+              </div>
+              <p data-voice-countdown aria-live="off"></p>
+              <label for="twin-transcript">Transcripción o frase de prueba</label>
+              <input id="twin-transcript" class="form-control" type="text" maxlength="400" data-transcript placeholder="Avanza durante diez segundos">
+              <div class="twin-actions">
+                <button class="btn btn-quiet" type="button" data-propose>Probar texto sin IA</button>
+                <button class="btn btn-primary-panel" type="button" data-confirm disabled>Confirmar orden</button>
+              </div>
+              <p data-voice-status role="status">La orden de voz requiere una confirmación.</p>
+            </section>
+            <div class="twin-program-tools">
+              <button class="btn btn-outline-panel" type="button" data-program>Ejecutar DEMO programada</button>
+              <button class="btn btn-quiet" type="button" data-pose-reset>Centrar réplica</button>
+            </div>
+          </section>
+          <section class="twin-local-history" aria-label="Historial de la simulación" hidden>
+            <h3>Historial DEMO</h3>
+            <p>Órdenes de esta simulación.</p>
+            <ol class="twin-events"></ol>
+          </section>
+          <dl class="twin-metrics">
+            <div><dt>Estado</dt><dd data-twin-state role="status">Detenido</dd></div>
+            <div><dt>Última orden</dt><dd data-twin-last>—</dd></div>
+            <div><dt>Restante</dt><dd data-twin-time>0,0 s</dd></div>
+            <div><dt>Velocidad estimada</dt><dd data-twin-speed>0,0 cm/s</dd></div>
+            <div><dt>FPS</dt><dd data-twin-fps>—</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+  </template>
 
   <section class="inspector" id="demo-detail" popover aria-labelledby="demo-detail-title">
     <div class="panel-heading">

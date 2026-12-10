@@ -20,7 +20,7 @@ function catalogIsInvalid(error) {
 }
 
 async function mount({ vehicleId = CONFIG.vehicleId, apiOptions = {}, socketOptions = {},
-                       simulation = isSimulation(location.search), signal } = {}) {
+                       simulation = isSimulation(location.search), signal, readOnly = false } = {}) {
   const listeners = { signal };
   const transport = simulation ? (await import('./services/simulation.js')).createSimulation() : {};
   const api = new ApiClient({ vehicleId, simulation, ...transport, ...apiOptions });
@@ -45,7 +45,7 @@ async function mount({ vehicleId = CONFIG.vehicleId, apiOptions = {}, socketOpti
   let dispatch = null;
   let dispatchRequest;
 
-  const canControl = () => api.hasApiKey && vehicle?.active === true;
+  const canControl = () => !readOnly && api.hasApiKey && vehicle?.active === true;
   const canStop = () => canControl() && Boolean(commands.getCommand('DETENER'));
   const canCommand = key => catalogVerified && !apiWasUnavailable && canStop() && !demo.busy && !commands.stopping &&
     Boolean(commands.getCommand(key)) && (!platform ||
@@ -121,7 +121,7 @@ async function mount({ vehicleId = CONFIG.vehicleId, apiOptions = {}, socketOpti
     view.setCatalog(catalog, key => canCommand(key) && commands.request(key));
     view.setControl({
       armed: api.hasApiKey, canCommand, canStop: canStop(),
-      catalogReady, catalogStatus, platform, dispatch,
+      catalogReady, catalogStatus: readOnly ? 'Consulta · REAL desarmado' : catalogStatus, platform, dispatch,
     });
     const inMonitoring = currentView === 'monitoreo';
     const demoState = demo.state;
@@ -217,7 +217,7 @@ async function mount({ vehicleId = CONFIG.vehicleId, apiOptions = {}, socketOpti
 
   function selectView(focus = false) {
     const hash = location.hash;
-    const next = hash === '#monitoreo' ? 'monitoreo'
+    const next = ['#monitoreo', '#registros'].includes(hash) ? 'monitoreo'
       : !hash || hash === '#control' ? 'control' : currentView ?? 'control';
     if (next === currentView) return;
 
@@ -304,9 +304,16 @@ async function mount({ vehicleId = CONFIG.vehicleId, apiOptions = {}, socketOpti
 }
 
 const local = ['localhost', '127.0.0.1'].includes(location.hostname);
-const regression = local && (new URLSearchParams(location.search).get('modo') === 'regresion' || window.__iot43Regression);
+const regression = local && window.__iot43Regression === true;
+const platformFixture = local && window.__iot43PlatformFixture === true;
 const boot = isSimulation(location.search) || regression
   ? mount()
-  : import('./platform43/portal.js').then(({ portal }) => portal(mount));
+  : import('./platform43/portal.js').then(({ portal }) => portal(mount, {
+    mountTwin: platformFixture ? undefined : async options => {
+      const { mountTwinConsole } = await import('./twin/twin-console.js');
+      mountTwinConsole(options);
+    },
+    platformFixture,
+  }));
 
 void boot.catch(() => view.setNotice('El panel no pudo inicializarse. Recarga la página para volver a intentar.', true));

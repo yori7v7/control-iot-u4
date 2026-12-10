@@ -1,5 +1,7 @@
 # Gemelo digital HJ2025-1D · Fases A y B
 
+[Integración de la Fase C en CONTROL](integracion-control.md)
+
 Modelo procedural del mini montacargas amarillo de la unidad `RC-IOT-001`. La imagen local `C:\Users\alf13\Downloads\referencia-montacargas.webp` muestra tres cuartos delanteros, con cotas comerciales rotuladas. La geometría reproduce la silueta del contrapeso, la cabina abierta, el techo acanalado, los postes inclinados, el mástil oscuro con rejilla plateada, los rines y la diferencia de diámetro entre ruedas delanteras y traseras. El acabado del costado opuesto, techo, bajo y parte posterior se infirió a partir de esa vista. [Ficha comercial de referencia](https://www.mercadolibre.com.mx/montacargas-a-control-remoto-escala-164/p/MLM2066049881)
 
 **Aprobación visual preliminar, 9 de diciembre de 2026.** El usuario validó la fidelidad visual de la réplica y el funcionamiento del visor de la Fase A. La Fase B usa la misma geometría. Las dimensiones y desviaciones frente al vehículo físico siguen pendientes de medición.

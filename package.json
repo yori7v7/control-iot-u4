@@ -16,6 +16,7 @@
     "axe-core": "4.11.1"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "three": "0.180.0"
   }
 }

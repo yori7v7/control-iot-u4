@@ -1,0 +1,60 @@
+name: Publicar gemelo beta y conservar CONTROL estable
+
+on:
+  push:
+    branches: [practica-5-4-gemelo-digital]
+  workflow_dispatch:
+
+concurrency:
+  group: pages-gemelo-beta
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: bacf2f505e073ca970e1cc9531d9fc6ff265dfb6
+          path: stable-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: command -v google-chrome || npx playwright install --with-deps chrome
+      - run: npm run test:browser -- --retries=0 assets/tests/twin-console.spec.js
+      - run: node scripts/build-pages-beta.mjs stable-source _site --verify-live
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          type="$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .build_type)"
+          if [ "$type" = workflow ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
+
+  deploy:
+    if: needs.package.outputs.enabled == 'true'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -6,7 +6,7 @@ import { baseUrl, request } from './client.js';
 import { button, el, field, form, input, list, section, select } from './dom.js';
 import { demoEditor } from './editor.js';
 
-export function portal(mount) {
+export function portal(mount, { mountTwin, platformFixture = false } = {}) {
   document.body.classList.add('platform43');
   const byId = id => document.getElementById(id);
   const panel = byId('platform-view');
@@ -169,6 +169,7 @@ export function portal(mount) {
       units.length ? el('div', { class: 'iot-actions iot-vehicle-actions' },
         button('Abrir Control', () => { location.hash = '#control'; }),
         button('Abrir Monitoreo', () => { location.hash = '#monitoreo'; }, true),
+        mountTwin ? button('Consultar registros de la unidad', () => { location.hash = '#registros'; }, true) : null,
         identity.rol === 'usuario' ? button('Mis DEMOS', () => void loadEditor(), true) : null) : null);
     const tabs = el('nav', { class: 'iot-actions iot-account-nav', 'aria-label': 'Secciones de cuenta' },
       identity.rol !== 'administrador' ? button('Vehículos', () => show(workspace), true) : null,
@@ -208,19 +209,23 @@ export function portal(mount) {
 
   function route() {
     const hash = location.hash;
+    if (hash === '#contenido' && active?.twin) return;
     const isAdmin = identity?.rol === 'administrador';
-    const isConsole = Boolean(identity && vehicle && ['#control', '#monitoreo'].includes(hash));
+    const isTwin = Boolean(mountTwin && ['', '#control', '#monitoreo'].includes(hash));
+    const isConsole = Boolean(identity && vehicle &&
+      (mountTwin ? hash === '#registros' : ['#control', '#monitoreo'].includes(hash)));
     const isAdminPanel = isAdmin && hash === '#administracion';
     for (const link of document.querySelectorAll('a[data-view]')) {
-      const shown = link.dataset.view === 'administracion' ? isAdmin : Boolean(identity && vehicle);
+      const shown = link.dataset.view === 'administracion' ? isAdmin : Boolean(mountTwin || identity && vehicle);
       link.hidden = !shown;
       if (shown && link.hash === hash) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
 
     account.textContent = identity ? 'Cuenta' : 'Acceso';
-    panel.hidden = isConsole;
-    document.body.classList.toggle('platform-ops', isConsole);
+    panel.hidden = isConsole || isTwin;
+    document.body.classList.toggle('platform-ops', isConsole || isTwin);
+    if (isTwin && active?.twin) return;
     if (isConsole && active?.vehicle === vehicle) return;
     active?.scope.abort();
     active = undefined;
@@ -228,6 +233,17 @@ export function portal(mount) {
     control.hidden = true;
     monitor.hidden = true;
     document.body.dataset.view = isConsole ? hash.slice(1) : 'plataforma';
+    if (isTwin) {
+      health.stop();
+      report();
+      const scope = new AbortController();
+      active = { twin: true, scope };
+      void mountTwin({ signal: scope.signal, voiceToken: () =>
+        identity?.rol === 'usuario' && units.some(unit => unit.id_vehiculo === 1) ? identity.token : '' }).catch(() => {
+        if (!scope.signal.aborted) report('No se pudo cargar el escritorio DEMO. Recarga la página.', true);
+      });
+      return;
+    }
     if (isConsole) {
       health.stop();
       const current = identity;
@@ -237,7 +253,7 @@ export function portal(mount) {
       socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       const ticketPath = `/vehiculos/${vehicle}/ticket`;
       void mount({
-        vehicleId: vehicle, signal: scope.signal, simulation: false,
+        vehicleId: vehicle, signal: scope.signal, simulation: false, readOnly: !platformFixture,
         apiOptions: { baseUrl, session: current.token, operatorApiKey: '',
           onUnauthorized: () => { if (identity === current) invalidate('La sesión caducó o fue revocada.'); } },
         socketOptions: { url: socketUrl.href, getProtocols: async () => {

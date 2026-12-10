@@ -26,6 +26,7 @@ async function start() {
     const demo = mountTwinDemo(document, model, () => viewer?.invalidate());
     viewer = createTwinRenderer(host, model, {
       onFrame: demo.onFrame,
+      descriptionId: 'interaction',
       onContextChange(available) {
         demo.setAvailable(available);
         showStatus(available ? '' : 'Se interrumpió el contexto gráfico. Esperando a WebGL.');

@@ -7,6 +7,7 @@ const ADMIN = { ...BUYER, token: 'admin_fixture', rol: 'administrador', nombre: 
 
 async function fixtures(page, user, options = {}) {
   const acks = [];
+  if (!options.regular) await page.addInitScript(() => { window.__iot43PlatformFixture = true; });
   await page.route(url => url.origin === BASE, async route => {
     const path = new URL(route.request().url()).pathname;
     const methods = route.request().method();
@@ -178,12 +179,31 @@ test('catálogo invitado y Administración conservan espacio de trabajo en panta
   await noPageScroll(page);
 });
 
-async function signIn(page) {
-  await page.goto(APP);
+async function signIn(page, entry = APP) {
+  await page.goto(entry);
   await page.getByLabel('Correo').fill('persona@example.test');
   await page.getByLabel('Contraseña', { exact: true }).fill('contraseña-de-prueba');
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
 }
+
+test('la sesión conserva administración de cuenta e historial mientras el gemelo sólo simula', async ({ page }) => {
+  const sent = [];
+  const tickets = await fixtures(page, BUYER, { regular: true, sent });
+  await signIn(page, APP + '#cuenta');
+  await expect(page.getByRole('heading', { name: 'Control del gemelo' })).toBeVisible();
+  await page.locator('[data-command="AVANZAR"]').click();
+  await expect(page.locator('[data-twin-state]')).toHaveText('Avanzar');
+  expect(sent).toEqual([]);
+  expect(tickets).toHaveLength(0);
+  await page.getByRole('link', { name: 'Cuenta', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Mis DEMOS', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Consultar registros de la unidad' }).click();
+  await expect(page.getByRole('heading', { name: 'Monitoreo', exact: true })).toBeVisible();
+  await expect(page.locator('#ws-indicator strong')).toHaveText('En línea');
+  await expect(page.locator('#stop')).toBeHidden();
+  expect(sent).toEqual([]);
+  expect(tickets).toHaveLength(1);
+});
 
 test('administra en la misma aplicación y usa métricas de la API', async ({ page }) => {
   const sockets = [];

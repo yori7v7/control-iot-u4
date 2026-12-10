@@ -21,7 +21,7 @@ function createEnvironment(renderer) {
   return environment;
 }
 
-function createStudio(model) {
+function createStudio(model, gridSpan) {
   const scene = new Scene();
   scene.add(model);
   scene.environmentIntensity = 0.7;
@@ -43,13 +43,14 @@ function createStudio(model) {
   fill.position.set(-0.04, -0.09, 0.06);
   scene.add(fill);
 
-  const ground = new Mesh(new PlaneGeometry(1.4, 1.4), new ShadowMaterial({ opacity: 0.44 }));
+  const span = Math.max(1.4, gridSpan);
+  const ground = new Mesh(new PlaneGeometry(span, span), new ShadowMaterial({ opacity: 0.44 }));
   ground.name = 'ground';
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -0.00007;
   ground.receiveShadow = true;
   scene.add(ground);
-  const grid = new GridHelper(0.68, 68, 0x9b7c8b, 0x9b7c8b);
+  const grid = new GridHelper(gridSpan, Math.round(gridSpan * 100), 0x9b7c8b, 0x9b7c8b);
   grid.material.transparent = true;
   grid.material.opacity = 0.16;
   grid.material.depthWrite = false;
@@ -58,7 +59,7 @@ function createStudio(model) {
   return { scene, ground, grid, key };
 }
 
-export function createTwinRenderer(host, model, { onContextChange, onFrame } = {}) {
+export function createTwinRenderer(host, model, { onContextChange, onFrame, gridSpan = 0.68, descriptionId } = {}) {
   const renderer = new WebGLRenderer({ alpha: true, antialias: true });
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.13;
@@ -70,10 +71,10 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame } = {
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
   canvas.setAttribute('aria-label', 'Modelo tridimensional del montacargas HJ2025-1D');
-  canvas.setAttribute('aria-describedby', 'interaction');
+  if (descriptionId) canvas.setAttribute('aria-describedby', descriptionId);
   host.append(canvas);
 
-  const { scene, ground, grid, key } = createStudio(model);
+  const { scene, ground, grid, key } = createStudio(model, gridSpan);
   let environment = createEnvironment(renderer);
   scene.environment = environment.texture;
   const orbit = new PerspectiveCamera(31, 1, 0.003, 4);

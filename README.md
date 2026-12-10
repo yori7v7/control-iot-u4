@@ -4,9 +4,9 @@ Portal web de **Administración, Control y Monitoreo** para el proyecto IoT del 
 
 [Abrir el portal en GitHub Pages](https://yori7v7.github.io/control-iot-u4/) · [Guía 4.3](assets/docs/4.3/README.md) · [Repositorio del backend](https://github.com/yori7v7/vehiculo_iot_api_dev) · [API de producción](https://100-30-4-62.nip.io/) · [Swagger](https://100-30-4-62.nip.io/docs)
 
-## Actividad 5.4 · Gemelo digital y DEMO local
+## Actividad 5.4 · CONTROL con gemelo digital
 
-Desde este worktree ejecuta `npm.cmd ci` y luego `npm.cmd start`. En el visor HJ2025-1D puedes inspeccionar la réplica en seis vistas y probar los trece comandos del DEMO local. [Visor local](http://127.0.0.1:4173/control-iot-u4/gemelo-local.html) · [Guía, pruebas y revisión física pendiente](assets/docs/5.4/README.md)
+Desde este worktree ejecuta `npm.cmd ci` y luego `npm.cmd start`. CONTROL abre en DEMO local con mandos manuales, gestos, giroscopio y voz. MONITOREO muestra la misma réplica y las órdenes locales. **Acceso** abre la plataforma para administrar o consultar una unidad autorizada. [CONTROL local](http://127.0.0.1:4173/control-iot-u4/) · [Visor de validación de A y B](http://127.0.0.1:4173/control-iot-u4/gemelo-local.html) · [Guía de la Fase C](assets/docs/5.4/integracion-control.md)
 
 ## Acceso y uso
 
