@@ -1,8 +1,8 @@
-name: Publicar gemelo beta y conservar CONTROL estable
+name: Publicar CONTROL y su beta
 
 on:
   push:
-    branches: [practica-5-4-gemelo-digital]
+    branches: [main, practica-5-4-gemelo-digital]
   workflow_dispatch:
 
 concurrency:
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: bacf2f505e073ca970e1cc9531d9fc6ff265dfb6
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
           path: stable-source
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -34,7 +34,13 @@ jobs:
       - run: npm test
       - run: command -v google-chrome || npx playwright install --with-deps chrome
       - run: npm run test:browser -- --workers=1 --retries=0 assets/tests/twin-console.spec.js assets/tests/twin-sensors.spec.js assets/tests/twin-real.spec.js
-      - run: node scripts/build-pages-beta.mjs stable-source _site --verify-live
+      - name: Preparar CONTROL y su beta
+        run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then
+            node scripts/build-pages-beta.mjs stable-source _site
+          else
+            node scripts/build-pages-beta.mjs stable-source _site --verify-live
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

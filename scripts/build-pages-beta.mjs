@@ -46,6 +46,11 @@ for (const path of betaVendorPaths) {
 }
 await cp(join(root, 'assets/vendor/mediapipe/LICENSE'), join(beta, 'assets/vendor/mediapipe/LICENSE'));
 await cp(join(root, 'node_modules/three/LICENSE'), join(beta, 'vendor/three/LICENSE'));
+const stableHtml = await readFile(join(stable, 'index.html'), 'utf8');
+if (stableHtml.includes('id="twin-console-template"')) {
+  await cp(join(beta, 'vendor'), join(output, 'vendor'), { recursive: true });
+  await cp(join(beta, 'assets/vendor'), join(output, 'assets/vendor'), { recursive: true });
+}
 const shared = join(beta, 'compartido/v1.0.0');
 const sharedPaths = ['twin-embed', 'twin-model', 'twin-wheels', 'twin-mast',
   'twin-geometry', 'twin-motion', 'twin-renderer'].map(name => 'assets/js/twin/' + name + '.js');
@@ -60,6 +65,7 @@ const checks = await tree(output);
 const stableFiles = checks.filter(path => !path.startsWith('gemelo-beta/') && path !== '.nojekyll');
 // The legacy Linux Pages build checks out text as LF. Windows archives may use CRLF.
 for (const path of stableFiles) {
+  if (/\.(wasm|task)$/i.test(path)) continue;
   const file = join(output, path);
   const original = await readFile(file, 'utf8');
   const normalized = original.replaceAll('\r\n', '\n');
