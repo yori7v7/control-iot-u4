@@ -85,7 +85,7 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
       proposals.current(run.generation) && !run.controller.signal.aborted;
   }
 
-  function offer(run, data, origin) {
+  function offer(run, data, origin, rejection = '') {
     if (!current(run)) return;
     text.value = data.transcripcion;
     if (data.valido && data.codigo === 0) {
@@ -96,7 +96,10 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
       const command = formatCommandName(TWIN_COMMANDS[data.codigo]);
       const duration = data.duracion_ms ? ` · ${data.duracion_ms} ms` : '';
       status.textContent = `${origin} · ${command}${duration}. Confirma una vez.`;
-    } else countdown.textContent = '';
+    } else {
+      countdown.textContent = '';
+      if (rejection) status.textContent = rejection;
+    }
     wake();
   }
 
@@ -113,8 +116,8 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
       draw();
       proposals.set('INTERPRETANDO', 'Consultando Whisper y Groq…');
       try {
-        const { proposal, recovered } = await service.interpret(blob, voiceToken(), run.controller.signal, run.mode);
-        offer(run, proposal, recovered ? 'Whisper · revalidación sintáctica DEMO' : 'Groq');
+        const { proposal, rejection } = await service.interpret(blob, voiceToken(), run.controller.signal, run.mode);
+        offer(run, proposal, 'Groq', rejection);
       } catch (error) {
         if (current(run)) reset(error.name === 'TimeoutError'
           ? 'El servicio de voz agotó el tiempo de espera.' : 'Voz no disponible. ' + error.message);
@@ -128,17 +131,25 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
     healthRequest = request;
     check.disabled = true;
     health.textContent = local ? 'Comprobando laboratorio local…' : 'Comprobando servicio de IA HTTPS…';
+    let connectivity;
     try {
-      const configured = await service.health(request.signal);
-      if (!request.signal.aborted) available = configured;
+      const provider = await service.health(request.signal);
+      if (!request.signal.aborted) {
+        available = provider.configured;
+        connectivity = provider.connectivity;
+      }
     } catch {
       if (!request.signal.aborted) available = false;
     } finally {
       if (source.alive() && !request.signal.aborted) {
-        health.textContent = !available
-          ? local ? 'Laboratorio local de Groq no disponible.' : 'Servicio de IA remoto no disponible.'
-          : local ? 'Laboratorio local de Groq disponible.'
-            : voiceToken() ? 'Servicio de IA disponible.' : 'Servicio de IA disponible. Entra como comprador en Acceso.';
+        if (!available) {
+          health.textContent = local ? 'Laboratorio local de Groq no disponible.' : 'Servicio de IA remoto no disponible.';
+        } else {
+          const provider = connectivity === 'respuesta_observada' ? 'El servicio registró una respuesta de Groq.'
+            : connectivity === 'fallo_observado' ? 'El último intento con Groq registró un error.'
+              : 'Groq configurado. Conectividad del proveedor aún sin verificar.';
+          health.textContent = local || voiceToken() ? provider : `${provider} Entra como comprador en Acceso.`;
+        }
         check.disabled = false;
         updateButtons();
       }

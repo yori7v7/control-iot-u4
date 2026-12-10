@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { textProposal, normalizeTimedDirection } from '../js/modalities/source/voice/proposal.js';
+import { textProposal } from '../js/modalities/source/voice/proposal.js';
 import { createVoiceService } from '../js/modalities/source/voice/service.js';
 import phrases from '../js/modalities/source/voice/phrases.js';
 
@@ -27,7 +27,7 @@ test('conserva sintaxis compuesta, mueve un complemento de tiempo y prueba ambos
   }
 });
 
-test('el adaptador usa multipart y Bearer, y sólo recupera el diagnóstico sintáctico específico', async () => {
+test('el adaptador usa multipart y Bearer y conserva todos los rechazos del servidor', async () => {
   const [transcripcion] = orders[0];
   let diagnostic = 'intencion_no_verificable';
   let calls = 0;
@@ -39,16 +39,45 @@ test('el adaptador usa multipart y Bearer, y sólo recupera el diagnóstico sint
       assert.equal(options.body.get('proveedor'), 'groq');
       assert.equal(options.body.get('modo'), 'extendido');
       assert.ok(options.body.get('audio').size > 0);
-      return Response.json({ valido: false, transcripcion, codigo: null, duracion_ms: 0 },
+      return Response.json(diagnostic ? { valido: false, transcripcion, codigo: null, duracion_ms: 0 }
+        : { valido: true, transcripcion, codigo: 5, duracion_ms: 10000 },
         { headers: { 'X-Voice-Diagnostic': diagnostic } });
     },
   });
   const args = [new Blob(['audio ficticio'], { type: 'audio/webm' }), 'comprador-fixture', new AbortController().signal, 'extendido'];
-  assert.equal(normalizeTimedDirection(transcripcion, phrases), 'avanza a la izquierda durante diez segundos');
-  assert.equal((await service.interpret(...args)).proposal.codigo, 5);
+  const rejected = await service.interpret(...args);
+  assert.equal(rejected.proposal.valido, false);
+  assert.match(rejected.rejection, /servidor no pudo verificar/);
   for (const reason of ['sin_permiso', 'rechazo_modelo', 'discrepancia_semantica', 'duracion_fuera_rango']) {
     diagnostic = reason;
     assert.equal((await service.interpret(...args)).proposal.valido, false);
   }
-  assert.equal(calls, 5);
+  diagnostic = '';
+  assert.deepEqual((await service.interpret(...args)).proposal, { valido: true, transcripcion, codigo: 5, duracion_ms: 10000 });
+  assert.equal(calls, 6);
+});
+
+test('distingue configuración y conectividad observada, exige autorización y controla los errores HTTP', async () => {
+  let status = 200;
+  let calls = 0;
+  const service = createVoiceService({ providerBase: 'https://example.test/voice', local: false,
+    fetchImpl: async url => {
+      calls++;
+      if (url.endsWith('/health')) return Response.json({ status: 'ok',
+        providers: { groq: { configurado: true, conectividad: 'no_verificada' } } });
+      return new Response('respuesta opaca', { status });
+    },
+  });
+  const signal = new AbortController().signal;
+  const clip = new Blob(['audio ficticio'], { type: 'audio/webm' });
+  assert.deepEqual(await service.health(signal), { configured: true, connectivity: 'no_verificada' });
+  await assert.rejects(service.interpret(clip, '', signal, 'academico'), /comprador/);
+  assert.equal(calls, 1);
+  for (const [code, message] of [[401, /sesión de comprador/], [403, /unidad 1/], [429, /límite de solicitudes/],
+    [502, /interpretación válida/], [503, /disponibles/], [504, /tiempo de espera/]]) {
+    status = code;
+    await assert.rejects(service.interpret(clip, 'comprador-fixture', signal, 'academico'), message);
+  }
+  status = 200;
+  await assert.rejects(service.interpret(clip, 'comprador-fixture', signal, 'academico'), /respuesta no válida/);
 });

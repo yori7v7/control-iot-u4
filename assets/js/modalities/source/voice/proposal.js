@@ -72,14 +72,6 @@ function commandWithFinalTime(clause, parts, timePattern) {
   return time[1] + lateral[0] + head.slice(time[1].length);
 }
 
-export function normalizeTimedDirection(text, { parts, syntax }) {
-  const clause = normalize(text, syntax.courtesy).replace(new RegExp(syntax.directive), '');
-  const time = new RegExp(syntax.time.replace('{number}', expand(syntax.word_amount, syntax.word_parts))
-    .replaceAll('{digit}', syntax.digit));
-  const normalized = commandWithFinalTime(clause, parts, time);
-  return normalized === clause ? null : normalized;
-}
-
 export function textProposal(text, { parts, commands, syntax }, mode = 'academico') {
   const invalid = { valido: false, transcripcion: text, codigo: null, duracion_ms: 0 };
   let clause = normalize(text, syntax.courtesy).replace(new RegExp(syntax.directive), '');

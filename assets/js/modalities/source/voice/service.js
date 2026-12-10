@@ -1,6 +1,26 @@
 import { MAX_AUDIO_BYTES } from './config.js';
-import { checkedProposal, normalizeTimedDirection, textProposal } from './proposal.js';
-import phrases from './phrases.js';
+import { checkedProposal } from './proposal.js';
+
+const diagnostics = Object.freeze({
+  sin_instruccion: 'No se detectó una instrucción en el audio.',
+  intencion_no_verificable: 'El servidor no pudo verificar una sola orden en la transcripción.',
+  rechazo_modelo: 'Groq no reconoció una sola orden válida.',
+  discrepancia_semantica: 'La interpretación de Groq no coincidió con la validación del servidor.',
+  sin_permiso: 'El catálogo autorizado de la unidad no permite esa orden.',
+  duracion_fuera_rango: 'La duración está fuera del rango del modo seleccionado.',
+});
+const errors = Object.freeze({
+  401: 'La sesión de comprador expiró o no es válida. Inicia sesión en Acceso.',
+  403: 'La solicitud requiere una cuenta de comprador autorizada para la unidad 1 y el origen permitido.',
+  408: 'La carga de audio agotó el tiempo de espera.',
+  413: 'La grabación supera el tamaño permitido.',
+  415: 'Formato de grabación incompatible.',
+  422: 'El servidor rechazó el audio o el modo seleccionado.',
+  429: 'El servicio alcanzó su límite de solicitudes. Espera antes de volver a grabar.',
+  502: 'El servicio no pudo obtener una interpretación válida del proveedor.',
+  503: 'El servicio de voz o la autorización no están disponibles.',
+  504: 'Groq agotó el tiempo de espera.',
+});
 
 export function createVoiceService({ providerBase, local, fetchImpl = globalThis.fetch }) {
   return {
@@ -9,9 +29,10 @@ export function createVoiceService({ providerBase, local, fetchImpl = globalThis
         credentials: 'omit', cache: 'no-store', redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
       });
-      if (!response.ok) return false;
+      if (!response.ok) return { configured: false };
       const { status, providers } = await response.json();
-      return status === 'ok' && providers?.groq?.configurado === true;
+      return { configured: status === 'ok' && providers?.groq?.configurado === true,
+        connectivity: providers?.groq?.conectividad };
     },
     async interpret(blob, token, signal, mode) {
       if (!local && !token) throw new Error('Inicia sesión como comprador para usar la IA.');
@@ -26,22 +47,15 @@ export function createVoiceService({ providerBase, local, fetchImpl = globalThis
         credentials: 'omit', redirect: 'error', cache: 'no-store',
         signal: AbortSignal.any([signal, AbortSignal.timeout(46000)]),
       });
-      const value = await response.json();
-      if (!response.ok) throw new Error(typeof value?.detail === 'string' && value.detail.length <= 180
-        ? value.detail : 'Falló la interpretación del servicio de voz.');
+      if (!response.ok) throw new Error(errors[response.status] ?? 'Falló la interpretación del servicio de voz.');
+      const value = await response.json().catch(error => {
+        if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
+        throw new Error('El servicio de voz devolvió una respuesta no válida.');
+      });
       const proposal = checkedProposal(value, mode);
       const diagnostic = response.headers.get('X-Voice-Diagnostic');
-      // The existing service sometimes abstains before classification when a time
-      // modifier separates the verb and its lateral complement. Recover only that
-      // syntactic construction for local DEMO. Other rejections remain authoritative.
-      if (!proposal.valido && diagnostic === 'intencion_no_verificable' &&
-        normalizeTimedDirection(proposal.transcripcion, phrases)) {
-        const repaired = textProposal(proposal.transcripcion, phrases, mode);
-        if (repaired.valido && [5, 6, 9, 10].includes(repaired.codigo)) {
-          return { proposal: repaired, recovered: true };
-        }
-      }
-      return { proposal, recovered: false };
+      const rejection = !proposal.valido && Object.hasOwn(diagnostics, diagnostic) ? diagnostics[diagnostic] : '';
+      return { proposal, rejection };
     },
   };
 }

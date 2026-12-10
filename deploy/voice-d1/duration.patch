@@ -1,0 +1,46 @@
+--- a/backend/schemas.py
++++ b/backend/schemas.py
+@@ -32,7 +32,11 @@
+ COURTESY = SYNTAX["courtesy"]
+ INTENSITY = re.compile(r"(?<!\S)" + SYNTAX["intensity"] + r"(?!\S)")
+ WORD_AMOUNT = expand(SYNTAX["word_amount"], SYNTAX["word_parts"])
+-TIME = re.compile(SYNTAX["time"].replace("{number}", WORD_AMOUNT).replace("{digit}", SYNTAX["digit"]), re.ASCII)
++# Keep the shared amount grammar. Find a single time modifier between word boundaries
++# instead of treating the rest of the instruction as a prefix of a required suffix.
++TIME_MODIFIER = SYNTAX["time"].removeprefix("^(.*?) ").removesuffix("$")
++TIME = re.compile(r"(?<![^ ,])" + TIME_MODIFIER.replace("{number}", WORD_AMOUNT)
++                  .replace("{digit}", SYNTAX["digit"]) + r"(?=$|[ ,])", re.ASCII)
+ DIRECTIVE = re.compile(SYNTAX["directive"])
+ OPPOSITION = re.compile(SYNTAX["opposition"])
+ LATERAL_OPPOSITION = re.compile(SYNTAX["lateral_opposition"])
+@@ -60,10 +64,14 @@
+ 
+ 
+ def parse_instruction(transcript: str) -> tuple[int | None, int | None]:
+-    clause = DIRECTIVE.sub("", normalize_intent(transcript))
++    clause = normalize_intent(transcript)
+     duration = None
+-    if time := TIME.fullmatch(clause):
+-        clause, digits, fraction, word, spoken_fraction, unit, half = time.groups()
++    modifiers = list(TIME.finditer(clause))
++    if len(modifiers) > 1:
++        return None, None
++    if modifiers:
++        time = modifiers[0]
++        digits, fraction, word, spoken_fraction, unit, half = time.groups()
+         if spoken_fraction:
+             fraction = "".join(str(SYNTAX["numbers"][digit]) for digit in spoken_fraction.split())
+         amount = int(digits) if digits else word_value(word)
+@@ -75,6 +83,12 @@
+             if (half or fraction) and (half and fraction or amount != int(amount)):
+                 return None, None
+             duration = int(amount * 1000) + int((fraction or "").ljust(3, "0")) + (500 if half else 0)
++        before = clause[:time.start()].rstrip(" ,")
++        after = clause[time.end():].lstrip(" ,")
++        if before and after and not INTENSITY.sub(" ", after).strip():
++            return None, None  # Un modificador posterior aislado no completa una dirección.
++        clause = f"{before} {after}".strip()
++    clause = DIRECTIVE.sub("", clause)
+     clause = " ".join(INTENSITY.sub(" ", clause).split())
+     return composed_code(clause), duration
+ 
