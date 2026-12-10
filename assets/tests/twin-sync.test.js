@@ -171,7 +171,16 @@ test('vencimiento lógico solicita STOP una vez y no reenvía lo aceptado', asyn
   f.respond(1, f.movement(0, 1));
   await settle();
   t.mock.timers.tick(1000);
+  f.sync.stop({ force: true });
+  f.sync.stop({ force: true });
+  const stop = f.movement(0, 1);
+  f.event(stop);
+  assert.match(f.state().phase, /DETENER registrado y observado/);
   assert.equal(f.writes.length, 2);
+  f.event(f.movement(2, 2));
+  f.sync.stop({ force: true });
+  await settle();
+  assert.deepEqual(f.writes.map(item => item.id), [commandId(1), commandId(0), commandId(0)]);
 });
 
 test('la DEMO programada usa su contrato y sólo anima pasos WSS ordenados con su duración', async t => {

@@ -62,6 +62,22 @@ async function arm(page) {
 const countOrders = (page, label) => page.locator('.twin-events strong', { hasText: label }).count();
 
 test('el volante corta la dirección, emite un pulso por giro y recupera neutral sin recalibrar', async ({ page }) => {
+  test.setTimeout(40000);
+  // Exercise fresh sensor samples and the real motion clock without software WebGL competing for CPU.
+  await page.route('**/assets/js/twin/twin-renderer.js', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `export function createTwinRenderer(host, model, { onFrame }) {
+      let pending = null;
+      function invalidate() {
+        if (pending !== null) return;
+        pending = requestAnimationFrame(now => {
+          pending = null;
+          if (onFrame(now)) invalidate();
+        });
+      }
+      return { invalidate, dispose: () => cancelAnimationFrame(pending) };
+    }`,
+  }));
   await observeHorn(page);
   await openSensors(page);
   await arm(page);

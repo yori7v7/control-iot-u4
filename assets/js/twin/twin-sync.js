@@ -47,6 +47,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let stopPending = false;
   let leaving;
   let mayNeedStop = false;
+  let stopRecorded = false;
   let deadline;
   let proofDeadline;
   let observation;
@@ -54,7 +55,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let demo;
   let remoteDemo;
   const seen = new Set();
-  const retired = new Set();
+  const retired = new Map();
 
   function publish(phase) {
     if (scope.signal.aborted) return;
@@ -76,7 +77,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
 
   function invalidate() {
     if (latestRequest?.command && latestRequest.started !== undefined && !latestRequest.matched) {
-      retired.add(latestRequest.command.id);
+      retired.set(latestRequest.command.id, elapsed() + FRESH_MS);
     }
     latestRequest = waiting = undefined;
     // A planned start only accepts its events once its POST has actually started.
@@ -86,8 +87,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   }
 
   function stop({ disarm = false, reason, request = true, force = false } = {}) {
-    const shouldWrite = mayNeedStop || (force && state.armed);
-    if (!stopPending) invalidate();
+    const shouldWrite = mayNeedStop || (force && state.armed && !stopRecorded);
+    if (!stopPending && (shouldWrite || !latestRequest?.stop)) invalidate();
     remoteDemo = undefined;
     onStop();
     if (disarm) state.armed = false;
@@ -186,6 +187,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       onStop();
       return;
     }
+    if (isTwinDirection(event.codigo)) stopRecorded = false;
     onPose(event.codigo, { durationMs }, event);
   }
 
@@ -233,6 +235,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (event.codigo === 0) {
         if (!pending?.stop && !stopPending) {
           mayNeedStop = false;
+          stopRecorded = true;
           stop({ request: false, reason: 'DETENER registrado por WSS.' });
         } else onStop();
         animate(event);
@@ -240,14 +243,16 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (candidate) {
         if (pending.events.length < MAX_CANDIDATES) pending.events.push(event);
         match(pending);
-      } else if (event.codigo !== 0 && !stopPending && !retired.has(event.id_comando) &&
+      } else if (event.codigo !== 0 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
           (!pending?.response || !movementMatches(event, pending.response))) {
         animate(event, isTwinDirection(event.codigo) ? limits.defaultDurationMs : undefined);
       }
-      if (event.codigo !== 0 && pending?.stop) onStop();
       if (!pending || pending.command?.id !== event.id_comando) history();
     } else if (event.tipo_evento === 'demo_inicio') {
-      if ((!demo || demo.acceptEvents) && !stopPending) remoteDemo = { id: event.id_demo, step: 0 };
+      if ((!demo || demo.acceptEvents) && !stopPending) {
+        remoteDemo = { id: event.id_demo, step: 0 };
+        stopRecorded = false;
+      }
     } else if (event.tipo_evento === 'demo_movimiento') {
       if (remoteDemo?.id === event.id_demo && remoteDemo.step < event.orden && !stopPending) {
         remoteDemo.step = event.orden;
@@ -289,6 +294,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         if (ticket.demoId) demo = { id: ticket.demoId, acceptEvents: true };
         mayNeedStop = mayNeedStop || Boolean(ticket.demoId) ||
           (ticket.command && isTwinDirection(ticket.command.code));
+        if (mayNeedStop) stopRecorded = false;
         if (ticket.command && isTwinDirection(ticket.command.code)) {
           clearTimeout(deadline);
           deadline = setTimeout(() => stop({ reason: 'Plazo vencido. STOP local y solicitud de DETENER.' }), remaining);
@@ -300,14 +306,15 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         return;
       }
       const response = await api.sendCommand(ticket.command.id);
-      if (ticket.stop) {
-        mayNeedStop = false;
-        demo = undefined;
-      }
       if (scope.signal.aborted || ticket !== latestRequest) return;
       if (response.codigo !== ticket.command.code || response.comando !== ticket.command.name) {
         stop({ disarm: true, reason: 'Respuesta distinta al catálogo efectivo. REAL desarmado.' });
         return;
+      }
+      if (ticket.stop) {
+        mayNeedStop = false;
+        stopRecorded = true;
+        demo = undefined;
       }
       ticket.response = response;
       publish(ticket.stop ? 'DETENER aceptado y registrado. Esperando confirmación WSS.' :
@@ -361,7 +368,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
 
   function enqueue(values) {
     if (latestRequest?.command && !latestRequest.matched && latestRequest.started !== undefined) {
-      retired.add(latestRequest.command.id);
+      retired.set(latestRequest.command.id, elapsed() + FRESH_MS);
     }
     clearTimeout(proofDeadline);
     latestRequest = waiting = { ...values, events: [], revision: state.dispatch.revision_comandos };

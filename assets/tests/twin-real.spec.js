@@ -76,7 +76,8 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await expect(page.locator('[data-real-groq]')).toHaveText('Respuesta observada');
   await arm.click();
   const forward = page.locator('[data-command="AVANZAR"]');
-  await forward.click();
+  await page.locator('#joystick').focus();
+  await page.keyboard.down('ArrowUp');
   await expect(page.locator('[data-real-status]')).toContainText('Esperando evento WSS');
   await expect(state).toHaveText('Detenido');
   const event = frame(1, stored[0].fecha_hora);
@@ -85,6 +86,7 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await expect(page.locator('[data-real-status]')).toContainText('Pose estimada');
   await expect(state).toHaveText('Avanzar');
   await page.locator('#stop').click();
+  await page.keyboard.up('ArrowUp');
   await expect(state).toHaveText('Detenido');
   await expect.poll(() => posts).toEqual([{ id_comando: 42 }, { id_comando: 87 }]);
   await expect(page.locator('[data-twin-last]')).toHaveText('Detener');
