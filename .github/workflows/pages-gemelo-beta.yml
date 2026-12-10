@@ -33,7 +33,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: command -v google-chrome || npx playwright install --with-deps chrome
-      - run: npm run test:browser -- --retries=0 assets/tests/twin-console.spec.js
+      - run: npm run test:browser -- --workers=1 --retries=0 assets/tests/twin-console.spec.js assets/tests/twin-sensors.spec.js
       - run: node scripts/build-pages-beta.mjs stable-source _site --verify-live
       - uses: actions/upload-pages-artifact@v3
         with:

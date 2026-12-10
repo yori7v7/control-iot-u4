@@ -299,6 +299,7 @@
               <div class="twin-actions">
                 <button class="btn btn-outline-panel" type="button" data-sensor>Activar sensores</button>
                 <button class="btn btn-quiet" type="button" data-calibrate disabled>Calibrar neutral</button>
+                <button class="btn btn-quiet" type="button" data-portrait-lock>Fijar vertical</button>
               </div>
               <button class="btn btn-primary-panel twin-hold" type="button" data-hold aria-pressed="false" disabled>Mantén pulsado para mover</button>
               <div class="twin-actions" role="group" aria-label="Auxiliares del giroscopio">
@@ -308,7 +309,8 @@
                 <button class="btn btn-quiet" type="button" data-sensor-code="128">Claxon</button>
               </div>
               <p role="status">Activa los sensores con el teléfono en vertical.</p>
-              <p>Inclina el teléfono para mover. Gira en sentido horario para claxon o antihorario para luces.</p>
+              <p data-portrait-note aria-live="polite" hidden></p>
+              <p>Calibra con el teléfono erguido y fija la pantalla en vertical para usar los giros. Horario para claxon, antihorario para luces.</p>
             </section>
             <section data-twin-panel="voice" class="twin-input-detail" aria-label="Control por voz" hidden>
               <p data-voice-health role="status">Comprobando servicio de voz…</p>
