@@ -6,6 +6,9 @@ import { HandTracker } from './source/gestures/hand-tracker.js';
 import { CommandController } from './source/gestures/command-controller.js';
 import { CONFIG } from './source/gestures/config.js';
 import { createHandOverlay } from './hand-overlay.js';
+import { isTwinDirection } from '../twin/twin-motion.js';
+
+const unsafeTracking = new Set(['lost', 'ambiguous', 'conflict']);
 
 export function mountGestures(panel, source, wake, { CameraInput = Camera, Tracker = HandTracker } = {}) {
   const video = panel.querySelector('video');
@@ -30,10 +33,13 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   let previousPreview = null;
   let strictLightAt = null;
   let identityBlocked = false;
+  let neutralFrame = false;
   const flip = () => displayFlipsCamera(mirrorView.checked, mirrored.checked);
   const controller = new CommandController({
     onNotice(event) {
-      if (event.phase === 'local') source.send(event.code);
+      if (event.phase !== 'local') return;
+      if (isTwinDirection(event.code)) source.holdDirection(event.code);
+      else source.send(event.code, { rearm: neutralFrame });
     },
   });
   const tracker = new Tracker({
@@ -61,6 +67,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
         return;
       }
       if (resolved.ambiguous) {
+        neutralFrame = false;
         if (calibration.result && !identityBlocked) {
           controller.stop('Lateralidad dudosa.');
           controller.start();
@@ -82,6 +89,10 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
       if (result.code !== 16) strictLightAt = null;
       else if (result.evidence !== 'compatible') strictLightAt = now;
       if (stalledSince !== undefined) result.since = stalledSince;
+      neutralFrame = result.kind === 'stop';
+      if (unsafeTracking.has(result.kind) || (result.kind === 'auxiliary' && previous !== null)) {
+        source.send(0, { rearm: false });
+      }
       controller.update(result, now, { frame, stalled: stalledSince !== undefined });
       previous = result.kind === 'direction' ? result.code : null;
       previousPreview = result.rightCode;

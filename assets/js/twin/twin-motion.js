@@ -30,6 +30,7 @@ const directions = {
   1: [1, 0], 2: [-1, 0], 4: [0, 1], 8: [0, -1],
   5: [1, 1], 9: [1, -1], 6: [-1, 1], 10: [-1, -1],
 };
+export const isTwinDirection = code => Object.hasOwn(directions, code);
 const neutral = [0, 0];
 const demoSteps = [[1, 700], [5, 900], [0, 300], [8, 550], [10, 900], [2, 650]];
 const turnRadiusMeters = 0.085;
@@ -77,15 +78,16 @@ export function createTwinMotion(model, {
     const current = order?.timeline.find(step => step.until > now);
     const code = current?.code ?? 0;
     const { linear, angular } = velocities(code, fast);
-    const horn = hornUntil > now;
+    const hornRemainingMs = Math.max(0, hornUntil - now);
     return {
       state: order?.kind ?? idleState,
-      pending: Boolean(order || horn),
+      pending: Boolean(order || hornRemainingMs),
       code,
       lastCode,
       lights,
       fast,
-      horn,
+      horn: hornRemainingMs > 0,
+      hornRemainingMs,
       speedMetersPerSecond: Math.abs(linear),
       angularRadiansPerSecond: angular,
       remainingMs: Math.max(0, (order?.until ?? hornUntil) - now),
@@ -158,7 +160,7 @@ export function createTwinMotion(model, {
       return snapshot();
     }
     const { durationMs = limits.defaultDurationMs } = options ?? {};
-    const directional = Object.hasOwn(directions, code);
+    const directional = isTwinDirection(code);
     if (directional && (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs ||
       durationMs > maxDurationMs)) throw new RangeError('Duración de movimiento fuera de rango');
 
@@ -179,7 +181,7 @@ export function createTwinMotion(model, {
   function playProgram(steps) {
     if (!Array.isArray(steps) || !steps.length || steps.length > 48 || steps.some(step =>
       !Array.isArray(step) || step.length !== 2 || !Number.isInteger(step[0]) ||
-      (step[0] !== 0 && !Object.hasOwn(directions, step[0])) || !Number.isInteger(step[1]) ||
+      (step[0] !== 0 && !isTwinDirection(step[0])) || !Number.isInteger(step[1]) ||
       step[1] <= 0 || step[1] > maxDurationMs) || steps.reduce((sum, [, duration]) => sum + duration, 0) > 60000) {
       throw new RangeError('Secuencia local inválida');
     }

@@ -9,6 +9,7 @@ import { createForkliftModel } from './twin-model.js';
 import { createTwinMotion, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 import { createTwinRenderer } from './twin-renderer.js';
 import { createTwinArbiter } from './twin-arbiter.js';
+import { createTwinHorn } from './twin-horn.js';
 
 const controls = { gestures: mountGestures, sensors: mountSensors, voice: mountVoice };
 const commandCodes = Object.fromEntries(Object.entries(TWIN_COMMANDS).map(([code, key]) => [key, Number(code)]));
@@ -40,6 +41,10 @@ export function mountTwinConsole({ signal, voiceToken }) {
   const readouts = Object.fromEntries(['state', 'last', 'time', 'speed', 'fps'].map(key => [key, select(`[data-twin-${key}]`)]));
   const canvasStatus = select('.twin-canvas-status');
   const horn = select('.twin-claxon');
+  const hornSound = createTwinHorn(signal);
+  const audioInput = { signal, capture: true };
+  section.addEventListener('click', hornSound.enable, audioInput);
+  section.addEventListener('keydown', hornSound.enable, audioInput);
   const localHistory = select('.twin-local-history');
   const history = select('.twin-events');
   const program = select('[data-program]');
@@ -76,7 +81,11 @@ export function mountTwinConsole({ signal, voiceToken }) {
     text(readouts.speed, state.speedMetersPerSecond || !state.angularRadiansPerSecond
       ? `${decimal.format(state.speedMetersPerSecond * 100)} cm/s`
       : `${Math.round(Math.abs(state.angularRadiansPerSecond) * 180 / Math.PI)} °/s`);
-    horn.hidden = !state.horn;
+    if (horn.hidden === state.horn) {
+      horn.hidden = !state.horn;
+      if (state.horn) hornSound.play(state.hornRemainingMs);
+      else hornSound.stop();
+    }
     program.disabled = !ready || monitoring || state.state === 'programa';
     poseReset.disabled = !ready || state.pending;
     if (lamps !== state.lights) {
@@ -111,14 +120,11 @@ export function mountTwinConsole({ signal, voiceToken }) {
 
   function manualMode(source) {
     const canSend = key => source.alive() && ready && !arbiter.busy() && Object.hasOwn(commandCodes, key);
-    function send(key, durationMs) {
-      return canSend(key) && source.send(commandCodes[key], { durationMs });
-    }
-    dashboard.setCatalog([], key => send(key));
+    dashboard.setCatalog([], key => canSend(key) && source.send(commandCodes[key]));
     dashboard.setControl({ armed: true, canCommand: canSend, canStop: ready, catalogReady: ready, catalogStatus: 'DEMO local' });
     const joystick = new JoystickController({
       element: id('joystick'), knob: id('joystick-knob'), canCommand: canSend,
-      onDirection: key => send(key, 5000), onRelease: () => source.send(0),
+      onDirection: key => source.holdDirection(commandCodes[key]), onRelease: () => source.send(0),
       onPreview: key => dashboard.setPreview(key),
     });
     source.signal.addEventListener('abort', () => joystick.destroy(), { once: true });

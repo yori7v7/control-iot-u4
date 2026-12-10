@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { observeHorn, readHorn } from './twin-horn-fixture.js';
 
 const panel = page => page.locator('[data-twin-panel="sensors"]');
 const hold = page => panel(page).getByRole('button', { name: 'Mantén pulsado para mover' });
@@ -61,6 +62,7 @@ async function arm(page) {
 const countOrders = (page, label) => page.locator('.twin-events strong', { hasText: label }).count();
 
 test('el volante corta la dirección, emite un pulso por giro y recupera neutral sin recalibrar', async ({ page }) => {
+  await observeHorn(page);
   await openSensors(page);
   await arm(page);
   await orient(page, rightTilt);
@@ -78,6 +80,10 @@ test('el volante corta la dirección, emite un pulso por giro y recupera neutral
   await expect(last(page)).toHaveText('Claxon');
   await samples(page, 19);
   expect(await countOrders(page, 'Claxon')).toBe(1);
+  const pulses = await readHorn(page);
+  expect(pulses).toHaveLength(1);
+  expect(pulses[0]).toMatchObject({ visual: true, ended: true });
+  expect(pulses[0].stops[0] - pulses[0].time).toBeCloseTo(0.5);
   await expect(hold(page)).toHaveAttribute('aria-pressed', 'true');
   await orient(page, neutral);
   await samples(page, 8);
@@ -90,6 +96,12 @@ test('el volante corta la dirección, emite un pulso por giro y recupera neutral
   await expect(status(page)).toHaveText('Habilitado. Inclina o gira el teléfono.');
   await orient(page, [0, 70, 0]);
   await expect(last(page)).toHaveText('Avanzar');
+  await expect(state(page)).toHaveText('Orden vencida', { timeout: 7500 });
+  await expect(last(page)).toHaveText('Detener');
+  await samples(page, 8);
+  await expect(state(page)).toHaveText('Orden vencida');
+  await orient(page, [90, 70, -90]);
+  await expect(last(page)).toHaveText('Izquierda');
   await page.keyboard.up('Space');
   await expect(state(page)).toHaveText('Detenido');
   await expect(hold(page)).toHaveAttribute('aria-pressed', 'false');

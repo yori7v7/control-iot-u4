@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { FIST, INDEX, hand } from './twin-gesture-fixture.js';
+import { observeHorn, readHorn } from './twin-horn-fixture.js';
 
 const path = '/control-iot-u4/';
 const modality = page => page.getByLabel('Modalidad', { exact: true });
@@ -57,7 +58,57 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   expect(traffic).toEqual([]);
 });
 
+test('joystick vence con la tecla mantenida y el claxon manual emite un solo pulso audiovisual', async ({ page }) => {
+  await observeHorn(page);
+  await open(page);
+  await page.getByRole('button', { name: 'Restablecer vista' }).click();
+  const horn = page.locator('[data-command="CLAXON"]');
+  expect(await horn.evaluate(button => {
+    button.click();
+    const visible = !document.querySelector('.twin-claxon').hidden;
+    button.click();
+    return visible;
+  })).toBe(true);
+  await expect.poll(() => readHorn(page)).toMatchObject([{ visual: true, ended: true }]);
+  const pulses = await readHorn(page);
+  expect(pulses).toHaveLength(1);
+  expect(pulses[0].stops[0] - pulses[0].time).toBeCloseTo(0.3);
+  await expect(page.locator('.twin-claxon')).toBeHidden();
+  await expect(page.locator('.twin-events strong', { hasText: 'Claxon' })).toHaveCount(1);
+  await horn.evaluate(button => {
+    button.click();
+    document.querySelector('#stop').click();
+  });
+  const [, cancelled] = await readHorn(page);
+  expect(cancelled.stops).toHaveLength(2);
+  expect(cancelled.stops[1]).toBeLessThan(cancelled.stops[0]);
+  await expect(page.locator('.twin-claxon')).toBeHidden();
+
+  await page.locator('#joystick').focus();
+  await page.keyboard.down('ArrowUp');
+  await expect(state(page)).toHaveText('Avanzar');
+  await expect(state(page)).toHaveText('Orden vencida', { timeout: 7500 });
+  await expect(page.locator('[data-twin-last]')).toHaveText('Detener');
+  await page.keyboard.down('ArrowUp');
+  await expect(state(page)).toHaveText('Orden vencida');
+  await page.keyboard.down('ArrowRight');
+  await expect(state(page)).toHaveText('Avanzar a la derecha');
+  await page.keyboard.up('ArrowUp');
+  await page.keyboard.up('ArrowRight');
+  await expect(state(page)).toHaveText('Detenido');
+});
+
 test('voz graba audio multipart, exige confirmación y descarta resultados después de STOP o cambio', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.voiceChunks = 0;
+    const { start } = MediaRecorder.prototype;
+    MediaRecorder.prototype.start = function (...args) {
+      this.addEventListener('dataavailable', ({ data }) => {
+        if (data.size > 0) window.voiceChunks++;
+      });
+      return start.apply(this, args);
+    };
+  });
   const reply = { valido: true, transcripcion: 'Avanza a la izquierda durante diez segundos', codigo: 5, duracion_ms: 10000 };
   let calls = 0;
   let release;
@@ -81,8 +132,11 @@ test('voz graba audio multipart, exige confirmación y descarta resultados despu
   const finish = page.getByRole('button', { name: 'Interpretar audio', exact: true });
   const confirm = page.getByRole('button', { name: 'Confirmar orden', exact: true });
   async function recordSample() {
+    const chunks = () => page.evaluate(() => window.voiceChunks);
+    const before = await chunks();
     await record.click();
     await expect(page.locator('[data-voice-countdown]')).toHaveText(/(?:0\.[1-9]|[1-9]\d*\.\d) s de audio/);
+    await expect.poll(chunks).toBeGreaterThan(before);
     await finish.click();
   }
   await recordSample();
@@ -175,6 +229,7 @@ test('el giroscopio calibra por muestras, requiere habilitación y se detiene al
 test.describe('cámara y gestos', () => {
   test('las cuatro etapas conservan las manos anatómicas y sólo habilitan sus órdenes', async ({ page }) => {
     test.setTimeout(45000);
+    await observeHorn(page);
     await page.addInitScript(() => {
       const { clearRect, fillText } = CanvasRenderingContext2D.prototype;
       CanvasRenderingContext2D.prototype.clearRect = function (...args) {
@@ -212,6 +267,7 @@ test.describe('cámara y gestos', () => {
     const wrongAcross = hand('Left', INDEX, { aspect, direction: 90 });
     const leftLights = hand('Left', 'EEFFF', { aspect });
     const rightLights = hand('Right', 'EEFFF', { aspect });
+    const leftHorn = hand('Left', 'FFEEE', { aspect });
     const status = page.locator('[data-twin-panel="gestures"] [role=status]');
     const last = page.locator('[data-twin-last]');
     const feed = hands => page.evaluate(value => { window.hands = value; }, hands);
@@ -249,6 +305,7 @@ test.describe('cámara y gestos', () => {
     await expectLabels(['Derecha', 'Izquierda']);
     await expect(page.locator('[data-hand-count]')).toHaveText('42 / 42 landmarks');
     await expect(last).toHaveText('Derecha');
+    await expect(page.locator('[data-twin-time]')).toHaveText(/^[45]\.\d s$/);
     await page.getByLabel('Ver como espejo').uncheck();
     await expect(page.locator('.twin-hand-view')).not.toHaveClass(/mirrored/);
     await feed([left, across]);
@@ -269,15 +326,31 @@ test.describe('cámara y gestos', () => {
     await expect(last).toHaveText('Detener');
     await feed([right, left]);
     await expectLabels(['Derecha', 'Izquierda']);
+    await hold([right, left]);
+    await hold([leftHorn, right]);
+    await expect(last).toHaveText('Claxon');
+    await expect.poll(() => readHorn(page)).toMatchObject([{ visual: true, ended: true }]);
+    const pulses = await readHorn(page);
+    expect(pulses).toHaveLength(1);
+    expect(pulses[0].stops[0] - pulses[0].time).toBeCloseTo(0.3);
     await page.getByRole('button', { name: 'Cerrar cámara' }).click();
     await expect(video).toBeHidden();
     await page.getByRole('button', { name: 'Activar cámara' }).click();
     await expect(video).toBeVisible();
+    await feed([right, left]);
     await expectLabels(['Derecha', 'Izquierda']);
     await expect(status).toContainText('Calibra antes de dar órdenes');
     await calibrate();
     await feed([left, across]);
     await expect(last).toHaveText('Derecha');
+    await expect(state(page)).toHaveText('Orden vencida', { timeout: 7500 });
+    await expect(last).toHaveText('Detener');
+    await hold([left, across]);
+    await expect(state(page)).toHaveText('Orden vencida');
+    await feed([up, left]);
+    await expect(last).toHaveText('Avanzar');
+    await feed([left]);
+    await expect(state(page)).toHaveText('Detenido', { timeout: 1200 });
     await modality(page).selectOption('manual');
     expect(await video.evaluate(node => node.srcObject === null)).toBeTruthy();
     expect(await page.evaluate(() => window.detectorClosed)).toBeTruthy();

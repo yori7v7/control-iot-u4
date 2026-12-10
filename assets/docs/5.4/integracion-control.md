@@ -13,6 +13,10 @@ El punto de entrada local es [CONTROL local](http://127.0.0.1:4173/control-iot-u
 
 Cambiar de modalidad o pasar a MONITOREO detiene la simulación e invalida la entrada anterior. La consola libera la cámara, el micrófono y los listeners de la modalidad abandonada. MONITOREO presenta la pose estimada y hasta diez órdenes de la sesión local. **Restablecer vista** modifica la cámara. **Centrar réplica** recoloca la escena en reposo. **DETENER** está disponible en el encabezado y al entrar en pantalla completa.
 
+Joystick, gestos y giroscopio admiten hasta 5000 ms por dirección sostenida. El vencimiento detiene el gemelo. Para repetir el mismo sentido, vuelve a neutral. Un cambio válido de dirección sustituye el movimiento anterior y abre su propio plazo. Al perder el seguimiento de manos o recibir una lectura ambigua, se detiene la orden vigente y se conserva el bloqueo de la dirección anterior. Los botones direccionales de un solo toque conservan 1000 ms.
+
+Claxon conserva su aviso visual y reproduce un tono local mediante Web Audio después de la primera interacción del usuario. El pulso dura 300 ms en joystick y gestos, y 500 ms en giroscopio. Activar de nuevo durante el pulso no lo prolonga. DETENER cancela el aviso y el sonido.
+
 Para las pruebas humanas en Android, abre la beta HTTPS en Chrome y permite los sensores. Prueba cada giro sostenido y vuelve a neutral antes del siguiente movimiento. La transición detiene la dirección y conserva la habilitación. Un cambio real de pantalla suspende el control. Al regresar a la misma vertical, vuelve a neutral y pulsa la habilitación de nuevo. Si cambia el marco de calibración, CONTROL solicita recalibrar. Comprueba que soltar o cambiar de pestaña detenga la dirección.
 
 ## Alcance de DEMO, voz y consultas

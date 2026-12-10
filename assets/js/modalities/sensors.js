@@ -35,7 +35,9 @@ export function mountSensors(panel, source, wake, { Manager = SensorManager, pla
 
   const controller = new CommandController({
     adapter: localAdapter(({ code, kind }) => {
-      send(code, code === 128 ? CONFIG.pulseMs : kind === 'direction' ? 5000 : undefined);
+      if (kind === 'direction') {
+        if (!quiet) source.holdDirection(code);
+      } else send(code, code === 128 ? CONFIG.pulseMs : undefined);
     }),
     onState: () => hold.setAttribute('aria-pressed', String(controller.held)),
   });

@@ -9,8 +9,9 @@ function setup() {
   const model = createForkliftModel();
   const motion = createTwinMotion(model, { clock: () => now,
     maxDurationMs: TWIN_MOTION_LIMITS.extendedDurationMs, travelRadiusMeters: .7 });
-  const arbiter = createTwinArbiter({ motion, onChange() {} });
-  return { arbiter, motion, model, tick(ms) {
+  const commands = [];
+  const arbiter = createTwinArbiter({ motion, onChange() {}, onCommand(code) { commands.push(code); } });
+  return { arbiter, motion, model, commands, tick(ms) {
     for (let elapsed = 0; elapsed < ms; elapsed += 20) arbiter.tick(now += Math.min(20, ms - elapsed));
   } };
 }
@@ -34,6 +35,67 @@ test('un cambio de modalidad para el motor, cancela el ámbito previo y descarta
   assert.equal(reset, 1);
   assert.equal(voice.send(2, { ticket }), false);
   assert.equal(voice.send(2, { ticket: voice.ticket(), durationMs: 10000 }), true);
+});
+
+for (const mode of ['manual', 'gestures', 'sensors']) {
+  test(`${mode}: la dirección sostenida dura cinco segundos y necesita neutral o un nuevo sentido`, () => {
+    const { arbiter, motion, model, commands, tick } = setup();
+    let source;
+    arbiter.select(mode, value => { source = value; });
+    assert.equal(source.holdDirection(4), true);
+    assert.equal(motion.snapshot().remainingMs, 5000);
+    tick(4999);
+    assert.equal(source.holdDirection(4), false);
+    assert.equal(motion.snapshot().remainingMs, 1);
+    tick(1);
+    assert.equal(motion.snapshot().state, 'vencido');
+    assert.equal(motion.snapshot().code, 0);
+    assert.equal(motion.snapshot().pending, false);
+    const heading = model.rotation.y;
+    tick(800);
+    source.send(0, { rearm: false });
+    assert.equal(source.holdDirection(4), false);
+    assert.equal(model.rotation.y, heading);
+    assert.deepEqual(commands, [4, 0]);
+
+    assert.equal(source.holdDirection(8), true);
+    tick(350);
+    assert.equal(source.holdDirection(4), true);
+    assert.equal(motion.snapshot().code, 4);
+    assert.equal(motion.snapshot().remainingMs, 5000);
+    source.send(0, { rearm: false });
+    assert.equal(motion.snapshot().code, 0);
+    assert.equal(source.holdDirection(4), false);
+    source.send(0);
+    assert.equal(source.holdDirection(4), true);
+    arbiter.release();
+    assert.equal(motion.snapshot().code, 0);
+    assert.equal(source.holdDirection(8), false);
+  });
+}
+
+test('un pulso manual y los auxiliares conservan su duración y no renuevan una orden sostenida', () => {
+  const { arbiter, motion, commands, tick } = setup();
+  let manual;
+  arbiter.select('manual', source => { manual = source; });
+  manual.send(1);
+  assert.equal(motion.snapshot().remainingMs, 1000);
+  manual.holdDirection(8);
+  tick(100);
+  assert.equal(manual.holdDirection(128), false);
+  assert.equal(manual.send(128), true);
+  assert.equal(motion.snapshot().hornRemainingMs, 300);
+  tick(150);
+  assert.equal(manual.send(128), false);
+  assert.equal(commands.filter(code => code === 128).length, 1);
+  assert.equal(motion.snapshot().hornRemainingMs, 150);
+  manual.send(16);
+  manual.send(32);
+  tick(150);
+  assert.equal(motion.snapshot().horn, false);
+  assert.equal(motion.snapshot().remainingMs, 4600);
+  assert.equal(motion.snapshot().lights, true);
+  assert.equal(motion.snapshot().fast, true);
 });
 
 test('un recorrido programado usa el mismo reloj y se distingue del código 64', () => {

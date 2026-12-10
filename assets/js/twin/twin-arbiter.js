@@ -1,20 +1,27 @@
-import { TWIN_COMMANDS } from './twin-motion.js';
+import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 
 export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
   let current;
   let epoch = 0;
   let blocked = false;
   let program = false;
+  let heldMotion = false;
 
   function publish(state) {
     if (program && state.state !== 'programa') program = false;
+    if (heldMotion && state.state !== 'movimiento') {
+      heldMotion = false;
+      if (state.state === 'vencido') onCommand(0, current?.mode);
+    }
     onChange(state);
     return state;
   }
 
-  function stop({ reset = true, record = true } = {}) {
+  function stop({ reset = true, record = true, rearm = true } = {}) {
     epoch += 1;
     program = false;
+    heldMotion = false;
+    if (rearm && current) current.heldDirection = null;
     const state = motion.dispatch(0);
     if (reset) current?.adapter?.reset?.();
     if (record) onCommand(0, current?.mode);
@@ -34,25 +41,33 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
     if (current?.mode === mode) return;
     release();
     const scope = new AbortController();
-    const source = { mode, scope, adapter: null };
+    const source = { mode, scope, adapter: null, heldDirection: null };
     current = source;
     const alive = () => current === source && !scope.signal.aborted;
+    function submit(held, code, { ticket = epoch, durationMs, rearm = true } = {}) {
+      if (!alive() || ticket !== epoch || !Number.isInteger(code) || !Object.hasOwn(TWIN_COMMANDS, code)) return false;
+      if (held && (!isTwinDirection(code) || source.heldDirection === code)) return false;
+      if (code === 0) {
+        const state = motion.snapshot();
+        const alreadyStopped = state.lastCode === 0 || state.lastCode === null || state.state === 'vencido';
+        if (rearm || state.pending || !alreadyStopped) stop({ reset: false, rearm });
+        return true;
+      }
+      if (blocked || program || (code === 128 && motion.snapshot().horn)) return false;
+      const state = motion.dispatch(code, { durationMs: held ? TWIN_MOTION_LIMITS.maxDurationMs : durationMs });
+      if (isTwinDirection(code) || code === 64) heldMotion = held;
+      if (held) source.heldDirection = code;
+      onCommand(code, mode);
+      publish(state);
+      return true;
+    }
+
     source.adapter = activate({
       signal: scope.signal,
       alive,
       ticket: () => epoch,
-      send(code, { ticket = epoch, durationMs } = {}) {
-        if (!alive() || ticket !== epoch || !Number.isInteger(code) || !Object.hasOwn(TWIN_COMMANDS, code)) return false;
-        if (code === 0) {
-          stop({ reset: false });
-          return true;
-        }
-        if (blocked || program) return false;
-        const state = motion.dispatch(code, { durationMs });
-        onCommand(code, mode);
-        publish(state);
-        return true;
-      },
+      send: (code, options) => submit(false, code, options),
+      holdDirection: code => submit(true, code),
     });
   }
 
