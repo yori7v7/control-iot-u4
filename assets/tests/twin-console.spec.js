@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { FIST, INDEX, hand } from './twin-gesture-fixture.js';
 import { observeHorn, readHorn } from './twin-horn-fixture.js';
+import { useSensorFrameLoop } from './twin-sensor-fixture.js';
 
 const path = '/control-iot-u4/';
 const modality = page => page.getByLabel('Modalidad', { exact: true });
@@ -173,8 +174,12 @@ test('voz caída deja los mandos DEMO disponibles y marca la prueba textual', as
 });
 
 test('el giroscopio calibra por muestras, requiere habilitación y se detiene al liberar', async ({ page }) => {
+  await useSensorFrameLoop(page);
   await page.addInitScript(() => {
     Object.defineProperty(screen.orientation, 'type', { value: 'portrait-primary' });
+    window.addEventListener('deviceorientation', event => {
+      if (event.isTrusted) event.stopImmediatePropagation();
+    }, true);
   });
   await open(page);
   await modality(page).selectOption('sensors');
