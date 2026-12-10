@@ -11,7 +11,7 @@ const inhibited = { estado: 'inhibido', demo_original: false, demo_original_pend
 const epoch = Date.parse('2026-12-10T12:00:00Z');
 const date = offset => new Date(epoch + offset).toISOString();
 
-function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 128] } = {}) {
+function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 128], physicalBuyer = false } = {}) {
   let state;
   let callbacks;
   let valid = true;
@@ -19,6 +19,8 @@ function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 
   const writes = [];
   const poses = [];
   let stops = 0;
+  const leases = [];
+  const permit = 'a'.repeat(43);
   const api = {
     getDispatch: async () => dispatch,
     getVehicleState: async () => null,
@@ -29,11 +31,16 @@ function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 
     })),
     getDemos: async () => [{ id_vehiculo: vehicle, id_demo: 42, nombre: 'Recorrido', activo: true }],
     getMovementHistory: async () => [{ id_historial: '57', id_vehiculo: vehicle, codigo: 1 }],
-    sendCommand: id => new Promise((resolve, reject) => { writes.push({ id, resolve, reject }); }),
+    maintainPhysicalControl: async token => {
+      leases.push(token || 'adquirir');
+      return { permiso_control: permit };
+    },
+    releasePhysicalControl: async token => { leases.push('liberar ' + token); },
+    sendCommand: (id, physical) => new Promise((resolve, reject) => { writes.push({ id, physical, resolve, reject }); }),
     startDemo: async id => { writes.push({ demo: id }); },
   };
   const sync = createTwinSync({
-    vehicleId: vehicle, api, sessionValid: () => valid,
+    vehicleId: vehicle, api, sessionValid: () => valid, physicalBuyer,
     connect: options => { callbacks = options; return { start() {}, stop() {} }; },
     onChange: value => { state = value; }, onPose: (...args) => poses.push(args), onStop: () => { stops += 1; },
     now: () => epoch, elapsed: () => elapsed,
@@ -44,7 +51,7 @@ function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 
     id_evento: [code, offset].join('-'), codigo: code, timestamp: date(offset), conectado: false, origen: 'API', ...extra,
   });
   return {
-    sync, api, writes, poses, state: () => state, stops: () => stops,
+    sync, api, writes, poses, leases, permit, state: () => state, stops: () => stops,
     session: value => { valid = value; }, clock: value => { elapsed = value; },
     event: callbacks.onEvent, socket: callbacks.onState, movement,
     async open(offset = -1000) {
@@ -226,4 +233,43 @@ test('las cuatro entradas comparten el destino REAL, el plazo y los tickets del 
     previous = source;
   }
   assert.deepEqual(sent, [[5, 5000], [5, 5000], [5, 5000], [5, 10000]]);
+});
+
+test('laptop y observador requieren ACK físico y STOP físico se adelanta al POST en vuelo', async t => {
+  const dispatch = { ...inhibited, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true };
+  const control = fixture(t, { dispatch, physicalBuyer: true });
+  const monitor = fixture(t, { dispatch });
+  await control.open();
+  await monitor.open();
+  assert.equal(monitor.sync.arm(), false);
+  assert.equal(await control.sync.arm(), true);
+  assert.equal(control.sync.send(5, 10000, 'voice'), true);
+  await settle();
+  assert.deepEqual(control.writes[0].physical, { permiso_control: control.permit, duracion_ms: 10000, modalidad: 'voz' });
+  const logical = control.movement(5, 0, { fisico: true, id_evento: 'b'.repeat(32) });
+  const status = (kind, code, match, offset) => ({
+    id_evento: kind + offset, id_vehiculo: vehicle, id_movimiento: match, codigo: code,
+    duracion_ms: code === 0 ? 0 : 10000, tipo_evento: kind, timestamp: date(offset),
+  });
+  for (const tab of [control, monitor]) {
+    tab.event(logical);
+    tab.event(status('despachado', 5, logical.id_evento, 1));
+    tab.event(status('ack_dispositivo', 5, 'c'.repeat(32), 2));
+    assert.equal(tab.poses.length, 0);
+    tab.event(status('ack_dispositivo', 5, logical.id_evento, 3));
+    assert.equal(tab.poses.length, 1);
+    assert.match(tab.state().phase, /ACK recibido/);
+  }
+  control.sync.stop();
+  assert.deepEqual(control.writes.map(item => item.id), [commandId(5), commandId(0)]);
+  control.respond(0, logical);
+  const stopped = control.movement(0, 4, { fisico: true, id_evento: 'd'.repeat(32) });
+  control.event(stopped);
+  control.event(status('ack_dispositivo', 0, stopped.id_evento, 5));
+  control.respond(1, stopped);
+  await settle();
+  assert.match(control.state().phase, /Salida reportada en cero/);
+  control.socket('disconnected');
+  assert.deepEqual(control.leases, ['adquirir', 'liberar ' + control.permit]);
+  assert.equal(monitor.sync.armed(), false);
 });

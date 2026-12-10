@@ -111,3 +111,86 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await expect(page.locator('#ws-indicator strong')).toHaveText('No requerido');
   await expect(forward).toBeEnabled();
 });
+
+test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo ACK físico', async ({ page, browser }) => {
+  const monitor = await browser.newPage();
+  const unit = '/plataforma/vehiculos/1';
+  const permit = 'p'.repeat(43);
+  const sockets = [];
+  const posts = [];
+  const commandCatalog = catalog.map(row => ({ ...row, id_vehiculo: 1 }));
+  const timestamp = () => new Date().toISOString();
+  const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null, timestamp: null, estado: null };
+  async function open(tab, observing) {
+    await tab.route(base + '/**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      const result = {
+        '/': { status: 'ok', service: 'FastAPI', environment: 'development' },
+        '/health/database': { status: 'ok', database: 'available' },
+        '/voice/health': { status: 'ok', providers: { groq: { configurado: true, conectividad: 'respuesta_observada' } } },
+        '/plataforma/catalogo': { modelos: [], unidades: [] },
+        '/plataforma/sesion': { rol: 'usuario', token: observing ? 'observador-fixture' : 'control-fixture',
+          nombre: 'Comprador', vence: new Date(Date.now() + 60000).toISOString() },
+        '/plataforma/vehiculos': [{ id_vehiculo: 1, nombre: 'RC-IOT-001' }],
+        [unit + '/despacho']: { ...dispatch, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true },
+        [unit + '/comandos']: commandCatalog, [unit + '/historial']: [], [unit + '/demos']: [],
+      };
+      if (pathname === unit + '/estado') return route.fulfill({ contentType: 'application/json', body: 'null' });
+      if (pathname === unit + '/ticket') return route.fulfill({ status: 201, json: { ticket: 'v'.repeat(43) } });
+      if (pathname === unit + '/armado') {
+        expect(observing).toBe(false);
+        if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
+        return route.fulfill({ json: { permiso_control: permit } });
+      }
+      if (pathname === unit + '/movimientos') {
+        expect(observing).toBe(false);
+        const body = route.request().postDataJSON();
+        posts.push(body);
+        const { codigo, nombre } = commandCatalog.find(command => command.id_comando === body.id_comando);
+        const event = { id_evento: (codigo === 0 ? 'a' : 'b').repeat(32), id_comando: body.id_comando,
+          tipo_evento: 'movimiento', id_vehiculo: 1, codigo, comando: nombre,
+          fisico: true, timestamp: timestamp(), conectado: false, origen: 'API' };
+        for (const socket of sockets) socket.send(JSON.stringify(event));
+        return route.fulfill({ json: { ...event, resultado: 'ok', fecha_actualizacion: event.timestamp } });
+      }
+      if (Object.hasOwn(result, pathname)) return route.fulfill({ json: result[pathname] });
+      return route.abort();
+    });
+    await tab.routeWebSocket('ws://127.0.0.1:8043/plataforma/ws/vehiculos/1', socket => {
+      sockets.push(socket);
+      socket.send(JSON.stringify(initial));
+    });
+    await tab.goto('/control-iot-u4/#cuenta');
+    await tab.getByLabel('Correo', { exact: true }).fill('comprador@example.test');
+    await tab.getByLabel('Contraseña', { exact: true }).fill('fixture');
+    await tab.getByRole('button', { name: 'Iniciar sesión' }).click();
+    await tab.getByLabel('Modo del gemelo', { exact: true }).selectOption('real');
+    await expect(tab.locator('#ws-indicator strong')).toHaveText('En línea');
+    if (observing) await tab.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
+  }
+  try {
+    test.setTimeout(40000);
+    await open(monitor, true);
+    await open(page, false);
+    await page.getByRole('button', { name: 'Armar control físico' }).click();
+    await expect(page.locator('[data-arm-status]')).toHaveText('REAL armado · físico');
+    await page.locator('#joystick').focus();
+    await page.keyboard.down('ArrowUp');
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({ id_comando: 42, permiso_control: permit, modalidad: 'manual' });
+    expect(posts[0].duracion_ms).toBeLessThanOrEqual(5000);
+    await expect(monitor.locator('[data-real-events]')).toContainText('Avanzar');
+    await expect(monitor.locator('[data-twin-last]')).toHaveText('—');
+    const proof = { tipo_evento: 'ack_dispositivo', id_evento: 'ack-1', id_movimiento: 'b'.repeat(32), id_vehiculo: 1,
+      codigo: 1, duracion_ms: posts[0].duracion_ms, timestamp: timestamp() };
+    for (const socket of sockets) socket.send(JSON.stringify(proof));
+    await expect(page.locator('[data-twin-last]')).toHaveText('Avanzar');
+    await expect(monitor.locator('[data-twin-last]')).toHaveText('Avanzar');
+    await expect(monitor.locator('[data-arm-status]')).toHaveText('REAL desarmado');
+    await page.keyboard.up('ArrowUp');
+    await expect.poll(() => posts.length).toBe(2);
+    expect(posts[1].id_comando).toBe(87);
+  } finally {
+    await monitor.close();
+  }
+});

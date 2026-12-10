@@ -1,0 +1,153 @@
+param(
+    [ValidateSet('Validate','Install','Rollback')]
+    [string]$Operation = 'Validate',
+    [string]$BackupDirectory
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+[System.Net.WebRequest]::DefaultWebProxy = $null
+
+$state = 'C:\ProgramData\VehiculoIoT\Cutover43'
+$release = Join-Path $state 'release'
+$taskName = 'VehiculoIoT-FastAPI-43'
+$backupRoot = Join-Path $state 'phase-e-backups'
+$marker = Join-Path $state 'dispatch.enabled'
+$files = @(
+    'app/platform43/auth.py', 'app/platform43/demos.py', 'app/platform43/operations.py',
+    'app/platform43/sockets.py', 'app/platform43/physical_e.py'
+)
+
+function Assert-Inhibited {
+    if (Test-Path -LiteralPath $marker) { throw 'Deten la operacion. El permiso de despacho sigue presente.' }
+    $legacy = Get-ScheduledTask -TaskName 'VehiculoIoT-FastAPI' -TaskPath '\'
+    if ($legacy.State -ne 'Disabled' -or $legacy.Settings.Enabled) { throw 'Tarea 4.2 activa.' }
+}
+
+function Get-TextHash([string]$Path) {
+    $contents = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($contents))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Read-Health([bool]$ExpectPhaseE) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
+    $ready = $false
+    do {
+        try {
+            $root = Invoke-RestMethod 'http://127.0.0.1:8000/' -TimeoutSec 4
+            if ($root.status -eq 'ok' -and $root.environment -eq 'production') { $ready = $true; break }
+        } catch {}
+        Start-Sleep -Seconds 1
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $ready) { throw 'FastAPI no responde en el puerto local 8000.' }
+    $public = 'https://100-30-4-62.nip.io'
+    $health = Invoke-RestMethod "$public/health/database" -TimeoutSec 12
+    $contract = Invoke-RestMethod "$public/openapi.json" -TimeoutSec 12
+    $voice = Invoke-RestMethod "$public/voice/health" -TimeoutSec 12
+    $phase = $null -ne $contract.paths.PSObject.Properties['/plataforma/vehiculos/{vehicle}/armado']
+    if ($health.database -ne 'available' -or $voice.status -ne 'ok' -or $phase -ne $ExpectPhaseE) {
+        throw 'El contrato o la salud HTTPS no coinciden con el release esperado.'
+    }
+    Assert-Inhibited
+}
+
+function Start-Backend {
+    Assert-Inhibited
+    Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+}
+
+function Stop-Backend {
+    & (Join-Path $release 'deploy\cutover\control.ps1') -Operation Hold -Approve 'INHIBIR-4.3'
+    Assert-Inhibited
+}
+
+function Restore-Backup([string]$Snapshot) {
+    foreach ($name in $files) {
+        $saved = Join-Path $Snapshot $name
+        $target = Join-Path $release $name
+        if (Test-Path -LiteralPath $saved -PathType Leaf) { Copy-Item -LiteralPath $saved -Destination $target -Force }
+        elseif ($name -eq 'app/platform43/physical_e.py') {
+            if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target }
+        } else { throw "Falta respaldo de $name." }
+    }
+}
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Ejecuta Windows PowerShell como administrador en EC2.'
+}
+Assert-Inhibited
+$task = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+$script = Join-Path $release 'deploy\cutover\run43.ps1'
+$arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $script
+if (@($task.Actions).Count -ne 1 -or $task.Actions[0].WorkingDirectory -ne $release -or
+    $task.Actions[0].Arguments -ne $arguments -or -not (Test-Path -LiteralPath $script -PathType Leaf) -or
+    -not (Test-Path -LiteralPath (Join-Path $state 'sql-verified.json') -PathType Leaf)) {
+    throw 'La tarea no corresponde al release 4.3 esperado.'
+}
+
+if ($Operation -eq 'Rollback') {
+    $saved = (Resolve-Path -LiteralPath $BackupDirectory).Path
+    if (-not $saved.StartsWith($backupRoot + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath (Join-Path $saved 'phase-e-backup.json') -PathType Leaf)) {
+        throw 'Elige un respaldo de Fase E creado por este instalador.'
+    }
+    Stop-Backend
+    Restore-Backup $saved
+    Start-Backend
+    Read-Health $false
+    Write-Output 'Reversion confirmada. El despacho sigue inhibido.'
+    return
+}
+
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
+$payload = Join-Path $PSScriptRoot 'payload'
+foreach ($name in $files) {
+    $entry = @($manifest.files | Where-Object path -eq $name)
+    if ($entry.Count -ne 1 -or (Get-TextHash (Join-Path $payload $name)) -ne $entry[0].after) {
+        throw "El paquete no coincide para $name."
+    }
+    $target = Join-Path $release $name
+    if ($entry[0].before) {
+        if ((Get-TextHash $target) -ne $entry[0].before) { throw "La copia en EC2 difiere para $name." }
+    } elseif (Test-Path -LiteralPath $target) { throw "Ya existe $name." }
+}
+$python = Join-Path $release '.venv\Scripts\python.exe'
+& $python -m compileall -q (Join-Path $payload 'app')
+if ($LASTEXITCODE -ne 0) { throw 'El paquete no compila en el Python de EC2.' }
+if ($Operation -eq 'Validate') {
+    Read-Health $false
+    Write-Output 'Preflight E aprobado. Sin cambios en la tarea ni en el release.'
+    return
+}
+
+$saved = Join-Path $backupRoot ((Get-Date -Format yyyyMMdd-HHmmss) + '-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $saved | Out-Null
+foreach ($name in $files) {
+    $target = Join-Path $release $name
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        $copy = Join-Path $saved $name
+        New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
+        Copy-Item -LiteralPath $target -Destination $copy
+    }
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Destination (Join-Path $saved 'phase-e-backup.json')
+Write-Output "Respaldo: $saved"
+Stop-Backend
+try {
+    foreach ($name in $files) {
+        Copy-Item -LiteralPath (Join-Path $payload $name) -Destination (Join-Path $release $name) -Force
+    }
+    Start-Backend
+    Read-Health $true
+} catch {
+    Stop-Backend
+    Restore-Backup $saved
+    Start-Backend
+    Read-Health $false
+    throw "Fase E revertida. $($_.Exception.Message)"
+}
+Write-Output 'Fase E instalada con despacho inhibido. API, RDS, OpenAPI y voz verificados.'

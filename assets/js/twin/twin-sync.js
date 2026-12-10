@@ -19,6 +19,11 @@ function inhibited(status) {
     status.demo_original_pendiente === false;
 }
 
+function physicalReady(status) {
+  return status?.estado === 'disponible_con_ack' && status.protocolo_dispositivo === 'iot43-e1' &&
+    status.dispositivo_listo === true;
+}
+
 function catalogFor(rows, vehicleId) {
   const catalog = new Map();
   for (const command of Command.forVehicle(rows, vehicleId)) {
@@ -31,7 +36,7 @@ function catalogFor(rows, vehicleId) {
 
 // One lifetime per selected REAL session. No write is retried.
 export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange, onPose,
-  onStop, localClock = false, now = Date.now, elapsed = () => performance.now() }) {
+  onStop, physicalBuyer = false, localClock = false, now = Date.now, elapsed = () => performance.now() }) {
   const scope = new AbortController();
   const options = { signal: scope.signal };
   const state = { ws: 'connecting', ready: false, armed: false, dispatch: null,
@@ -45,6 +50,11 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let waiting;
   let draining = false;
   let stopPending = false;
+  let priorityStop = false;
+  let lease;
+  let leaseTimer;
+  let armAttempt = 0;
+  let claiming = false;
   let leaving;
   let mayNeedStop = false;
   let stopRecorded = false;
@@ -56,23 +66,74 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let remoteDemo;
   const seen = new Set();
   const retired = new Map();
+  const receipts = new Map();
+  const acknowledged = new Set();
+  const evidenceOrder = new Map();
 
   function publish(phase) {
     if (scope.signal.aborted) return;
     if (phase) state.phase = phase;
-    onChange({ ...state, stopping: stopPending, codes: [...catalog.keys()] });
+    onChange({ ...state, stopping: stopPending, codes: [...catalog.keys()],
+      physical: Boolean(lease), offeringPhysical: physicalReady(state.dispatch), claiming });
   }
 
   function canArm() {
-    return state.ready && state.ws === 'connected' && state.dispatch && inhibited(state.dispatch) &&
-      catalog.has(0) && sessionValid() && !stopPending && !scope.signal.aborted;
+    return state.ready && state.ws === 'connected' && state.dispatch &&
+      (inhibited(state.dispatch) || (physicalBuyer && physicalReady(state.dispatch))) &&
+      catalog.has(0) && sessionValid() && !stopPending && !claiming && !scope.signal.aborted;
   }
 
   function arm() {
     if (!canArm()) return false;
+    if (physicalReady(state.dispatch)) return armPhysical();
     state.armed = true;
     publish('Armado para registro lógico. Despacho físico inhibido.');
     return true;
+  }
+
+  async function armPhysical() {
+    const attempt = ++armAttempt;
+    claiming = true;
+    publish('Solicitando turno físico al servidor.');
+    try {
+      const granted = (await api.maintainPhysicalControl()).permiso_control;
+      if (attempt !== armAttempt || scope.signal.aborted || !sessionValid() ||
+          state.ws !== 'connected' || !physicalReady(state.dispatch)) {
+        void api.releasePhysicalControl(granted).catch(() => {});
+        return false;
+      }
+      lease = granted;
+      state.armed = true;
+      leaseTimer = setTimeout(renew, 900);
+      publish('REAL armado. Turno físico activo y acuses del dispositivo verificados.');
+      return true;
+    } catch {
+      publish('El turno físico no está disponible.');
+      return false;
+    } finally {
+      claiming = false;
+      publish();
+    }
+  }
+
+  async function renew() {
+    const current = lease;
+    if (!current) return;
+    try {
+      const data = await api.maintainPhysicalControl(current);
+      if (data.permiso_control !== current) throw Error('Cambió el permiso físico.');
+      if (lease === current) leaseTimer = setTimeout(renew, 900);
+    } catch {
+      if (lease === current) stop({ disarm: true, reason: 'Turno físico perdido. STOP y desarme.' });
+    }
+  }
+
+  function releaseLease() {
+    armAttempt += 1;
+    clearTimeout(leaseTimer);
+    const previous = lease;
+    lease = undefined;
+    if (previous) void api.releasePhysicalControl(previous).catch(() => {});
   }
 
   function invalidate() {
@@ -82,20 +143,35 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     latestRequest = waiting = undefined;
     // A planned start only accepts its events once its POST has actually started.
     if (demo) demo.acceptEvents = false;
+    receipts.clear();
     clearTimeout(deadline);
     clearTimeout(proofDeadline);
   }
 
   function stop({ disarm = false, reason, request = true, force = false } = {}) {
     const shouldWrite = mayNeedStop || (force && state.armed && !stopRecorded);
+    const permit = lease;
     if (!stopPending && (shouldWrite || !latestRequest?.stop)) invalidate();
     remoteDemo = undefined;
     onStop();
-    if (disarm) state.armed = false;
+    if (disarm) {
+      state.armed = false;
+      releaseLease();
+    }
     if (request && shouldWrite && !scope.signal.aborted && !stopPending) {
       stopPending = true;
       publish(reason || 'STOP local. Solicitando registro de DETENER.');
-      void drain();
+      const command = catalog.get(0);
+      if (permit && command) {
+        priorityStop = true;
+        const ticket = { command, stop: true, events: [], physicalStop: permit };
+        latestRequest = ticket;
+        void write(ticket).finally(() => {
+          priorityStop = stopPending = false;
+          publish();
+          void drain();
+        });
+      } else void drain();
     } else {
       publish(reason);
     }
@@ -116,7 +192,17 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
 
   function setDispatch(value) {
     const wasInhibited = state.dispatch && inhibited(state.dispatch);
+    const wasPhysical = physicalReady(state.dispatch);
     state.dispatch = value;
+    if (physicalReady(value)) {
+      if (state.armed && !lease) stop({ disarm: true, request: false, reason: 'Despacho físico detectado. Arma un turno físico.' });
+      else if (!wasPhysical) publish('Dispositivo con ACK. Armado explícito requerido.');
+      return;
+    }
+    if (wasPhysical || lease) {
+      stop({ disarm: true, request: false, reason: 'Enlace físico perdido. REAL desarmado, watchdog del equipo activo.' });
+      return;
+    }
     if (!inhibited(value)) {
       const reason = 'Despacho físico sin inhibición verificada. REAL queda en observación.';
       if (state.armed || wasInhibited) stop({ disarm: true, request: false, reason });
@@ -177,6 +263,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (state.ready || snapshot) {
       connection += 1;
       snapshot = state.ready = false;
+      receipts.clear();
       stop({ disarm: true, reason: 'WSS interrumpido. Parada visual y REAL desarmado.' });
     } else publish();
   }
@@ -199,6 +286,10 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     ticket.matched = true;
     clearTimeout(proofDeadline);
     const event = matches[0];
+    if (event.fisico) {
+      if (!acknowledged.has(event.id_evento)) publish('Orden registrada por HTTP y WSS. Esperando ACK.');
+      return;
+    }
     if (event !== state.events[0]) return;
     const remaining = isTwinDirection(event.codigo)
       ? Math.max(0, Math.floor(ticket.until - elapsed())) : ticket.durationMs;
@@ -219,14 +310,40 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       return;
     }
     const time = eventTime(event.timestamp, localClock);
+    const evidence = event.tipo_evento === 'despachado' || event.tipo_evento === 'ack_dispositivo';
+    const stream = evidence ? 'evidence' : event.tipo_evento === 'movimiento' ? 'movement' : 'demo';
+    const previous = evidenceOrder.get(stream) ?? (stream === 'movement' ? watermark : -Infinity);
     if (!snapshot || !event.id_evento || seen.has(event.id_evento) || !Number.isFinite(time) ||
-        Math.abs(now() - time) > FRESH_MS || time < watermark) return;
-    if (!['movimiento', 'demo_inicio', 'demo_movimiento', 'demo_fin', 'demo_cancelada', 'demo_error']
+        Math.abs(now() - time) > FRESH_MS || (!evidence && time < previous)) return;
+    if (!['movimiento', 'demo_inicio', 'demo_movimiento', 'demo_fin', 'demo_cancelada', 'demo_error',
+      'despachado', 'ack_dispositivo']
       .includes(event.tipo_evento)) return;
     seen.add(event.id_evento);
     if (seen.size > 256) seen.delete(seen.values().next().value);
-    watermark = time;
+    evidenceOrder.set(stream, time);
+    if (stream === 'movement') watermark = Math.max(watermark, time);
     state.events = [event, ...state.events].slice(0, 10);
+    if (evidence) {
+      const record = receipts.get(event.id_movimiento);
+      if (record && record.codigo === event.codigo &&
+          Date.now() - record.received <= 5000 && (event.codigo === 0 || !stopPending)) {
+        if (event.tipo_evento === 'ack_dispositivo') {
+          receipts.delete(event.id_movimiento);
+          acknowledged.add(event.id_movimiento);
+          if (acknowledged.size > 128) acknowledged.delete(acknowledged.values().next().value);
+          animate({ ...record, timestamp: event.timestamp }, event.duracion_ms);
+          publish(event.codigo === 0 ? 'DETENER reconocido por el dispositivo. Salida reportada en cero.'
+            : 'ACK recibido del dispositivo. Pose estimada.');
+        } else publish('Orden despachada. Esperando ACK del dispositivo.');
+      } else publish();
+      return;
+    }
+    if (event.fisico && ['movimiento', 'demo_movimiento'].includes(event.tipo_evento)) {
+      if (event.codigo === 0 || (!stopPending && !(retired.get(event.id_comando) > elapsed()))) {
+        receipts.set(event.id_evento, { ...event, received: Date.now() });
+        if (receipts.size > 32) receipts.delete(receipts.keys().next().value);
+      }
+    }
     if (event.tipo_evento === 'movimiento') {
       const pending = latestRequest;
       const candidate = pending?.command?.id === event.id_comando && pending.started !== undefined &&
@@ -243,7 +360,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (candidate) {
         if (pending.events.length < MAX_CANDIDATES) pending.events.push(event);
         match(pending);
-      } else if (event.codigo !== 0 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
+      } else if (!event.fisico && event.codigo !== 0 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
           (!pending?.response || !movementMatches(event, pending.response))) {
         animate(event, isTwinDirection(event.codigo) ? limits.defaultDurationMs : undefined);
       }
@@ -256,7 +373,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     } else if (event.tipo_evento === 'demo_movimiento') {
       if (remoteDemo?.id === event.id_demo && remoteDemo.step < event.orden && !stopPending) {
         remoteDemo.step = event.orden;
-        animate(event, Math.min(event.duracion_ms, 12000));
+        if (!event.fisico) animate(event, Math.min(event.duracion_ms, 12000));
       }
     } else if (remoteDemo?.id === event.id_demo || demo?.id === event.id_demo) {
       remoteDemo = demo = undefined;
@@ -269,10 +386,11 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   async function write(ticket) {
     let attempted = false;
     try {
-      const dispatch = await api.getDispatch(options);
+      const dispatch = ticket.physicalStop ? state.dispatch : await api.getDispatch(options);
       if (scope.signal.aborted) return;
-      setDispatch(dispatch);
-      if (!inhibited(dispatch) || !sessionValid() ||
+      if (!ticket.physicalStop) setDispatch(dispatch);
+      const permit = ticket.physicalStop || (physicalReady(dispatch) && lease);
+      if ((!permit && !inhibited(dispatch)) || !sessionValid() ||
           (!ticket.stop && (!state.armed || (ticket !== latestRequest)))) {
         if (ticket.stop) publish('STOP visual. Registro de DETENER sin confirmar.');
         return;
@@ -301,11 +419,14 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         }
       }
       if (ticket.demoId) {
-        await api.startDemo(ticket.demoId);
+        await api.startDemo(ticket.demoId, permit || undefined);
         if (ticket === latestRequest) publish('DEMO programada aceptada. Sus pasos se observan por WSS.');
         return;
       }
-      const response = await api.sendCommand(ticket.command.id);
+      const response = await api.sendCommand(ticket.command.id, permit ? {
+        permiso_control: permit, duracion_ms: ticket.stop ? 0 : remaining ?? ticket.durationMs ?? 300,
+        modalidad: { manual: 'manual', gestures: 'gestos', sensors: 'sensores', voice: 'voz' }[ticket.mode] || 'manual',
+      } : undefined);
       if (scope.signal.aborted || ticket !== latestRequest) return;
       if (response.codigo !== ticket.command.code || response.comando !== ticket.command.name) {
         stop({ disarm: true, reason: 'Respuesta distinta al catálogo efectivo. REAL desarmado.' });
@@ -317,9 +438,9 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         demo = undefined;
       }
       ticket.response = response;
-      publish(ticket.stop ? 'DETENER aceptado y registrado. Esperando confirmación WSS.' :
-        'Orden aceptada y registrada. Esperando evento WSS.');
       match(ticket);
+      if (!ticket.matched) publish(ticket.stop ? 'DETENER aceptado y registrado. Esperando confirmación WSS.' :
+        'Orden aceptada y registrada. Esperando evento WSS.');
       if (!ticket.matched && ticket === latestRequest) {
         clearTimeout(proofDeadline);
         const remainingProof = Math.max(0, CORRELATION_MS - (elapsed() - ticket.started));
@@ -344,7 +465,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (draining) return;
     draining = true;
     try {
-      while (!scope.signal.aborted && (stopPending || waiting)) {
+      while (!scope.signal.aborted && !priorityStop && (stopPending || waiting)) {
         if (stopPending) {
           const command = catalog.get(0);
           if (command) {
@@ -377,7 +498,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     return true;
   }
 
-  function send(code, durationMs) {
+  function send(code, durationMs, mode) {
     const command = catalog.get(code);
     if (!state.armed || !canArm() || demo || remoteDemo || code === 0) return false;
     if (!command) {
@@ -389,7 +510,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       durationMs ??= limits.defaultDurationMs;
       if (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs || durationMs > limits.extendedDurationMs) return false;
     }
-    return enqueue({ command, durationMs, until: directional ? elapsed() + durationMs : undefined });
+    return enqueue({ command, durationMs, mode, until: directional ? elapsed() + durationMs : undefined });
   }
 
   const socket = connect({ onState: socketState, onEvent: eventReceived, signal: options.signal });
@@ -414,6 +535,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       return draining ? new Promise(resolve => { leaving = resolve; }) : Promise.resolve();
     },
     close() {
+      releaseLease();
       scope.abort();
       clearInterval(poll);
       invalidate();

@@ -1,0 +1,1031 @@
+diff --git a/app/platform43/auth.py b/app/platform43/auth.py
+index ec7fb67..dd25057 100644
+--- a/app/platform43/auth.py
++++ b/app/platform43/auth.py
+@@ -52,6 +52,10 @@ async def logout(actor: Actor, db: Database, request: Request):
+     state = request.app.state
+     async with state.platform_lock:
+         await run_in_threadpool(revoke_session, actor, db)
++        channel = state.websocket_manager.physical
++        async with channel.lease_lock:
++            if channel.lease and channel.lease[0] == actor.key:
++                await channel.revoke()
+         if actor.vehicle:
+             await cleanup(state, db)
+ 
+diff --git a/app/platform43/demos.py b/app/platform43/demos.py
+index 1ca63a3..d451912 100644
+--- a/app/platform43/demos.py
++++ b/app/platform43/demos.py
+@@ -144,12 +144,15 @@ def private_edit(vehicle: Id, demo: Id, data: Demo, actor: Actor, db: Database):
+ 
+ class AuthorizedDemo:
+     """Adaptador del ejecutor de 4.2 con revalidación de cada paso."""
+-    def __init__(self, db, actor):
++    def __init__(self, db, actor, lease_valid=lambda: True):
+         self.db = db
+         self.actor = actor
+         self.version = None
++        self.lease_valid = lease_valid
+ 
+     def prepare(self, vehicle, demo):
++        if not self.lease_valid():
++            raise DemoExecutionCancelled()
+         with self.db.transaction(read_only=True) as connection, connection.cursor() as cursor:
+             actor, row = authorized_unit(cursor, self.actor.key, vehicle)
+             if not row["activo"] or not row["modelo_activo"]:
+@@ -173,11 +176,11 @@ class AuthorizedDemo:
+             demo_entry(cursor, row, actor, plan.demo.id_demo)
+             if movement.model_dump() not in operational_steps(cursor, row, plan.demo.id_demo):
+                 raise conflict("La secuencia cambió durante la ejecución.")
+-            if should_cancel():
++            if should_cancel() or not self.lease_valid():
+                 raise DemoExecutionCancelled()
+             repository = StateRepository(StoredProcedureExecutor(connection))
+             repository.update(vehicle, movement.id_comando, False)
+             state = repository.get(vehicle)
+-            if should_cancel():
++            if should_cancel() or not self.lease_valid():
+                 raise DemoExecutionCancelled()
+             return state
+diff --git a/app/platform43/operations.py b/app/platform43/operations.py
+index 05e1f0c..51852d0 100644
+--- a/app/platform43/operations.py
++++ b/app/platform43/operations.py
+@@ -1,9 +1,13 @@
+ """Contratos de control y monitoreo de 4.2 detrás de autorización por unidad."""
+-from fastapi import APIRouter, Request
++from typing import Annotated, Literal
++
++from fastapi import APIRouter, Request, Response
++from pydantic import Field, StrictInt
+ from starlette.concurrency import run_in_threadpool
+ 
+ from app.database.procedures import StoredProcedureExecutor
+ from app.models.commands import CommandResponse
++from app.models.common import RequestModel
+ from app.models.demo_execution import DemoExecutionResponse
+ from app.models.demos import DemoResponse, DemoMovementResponse
+ from app.models.history import HistoryResponse
+@@ -13,13 +17,57 @@ from app.models.vehicles import VehicleResponse
+ from app.repositories.state import StateRepository
+ from app.repositories.vehicles import VehicleRepository
+ from app.websocket.publisher import MovementEventPublisher
++from app.websocket.events import MovementEvent
+ from .capabilities import command_catalog, permits_original
+ from .demos import AuthorizedDemo, demo_entry, descriptions, operational_steps
+ from .models import Id
++from .physical_e import VEHICLE, duration
+ from .security import Actor, Database, all_rows, audit, authorized_unit, conflict, missing
+ 
+ router = APIRouter(prefix="/plataforma", tags=["4.3 Control y monitoreo"])
+ 
++ControlToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
++
++
++class LeaseRequest(RequestModel):
++    permiso_control: ControlToken | None = None
++
++
++class PhysicalMovementRequest(MovementRequest):
++    permiso_control: ControlToken | None = None
++    duracion_ms: Annotated[StrictInt, Field(ge=0, le=10000)] | None = None
++    modalidad: Literal["manual", "gestos", "sensores", "voz"] | None = None
++
++
++def check_buyer(db, key, vehicle):
++    with db.transaction(read_only=True) as connection, connection.cursor() as cursor:
++        actor, row = authorized_unit(cursor, key, vehicle)
++        if actor.role != "usuario" or not row["activo"] or not row["modelo_activo"]:
++            raise missing()
++        return (row["version"], tuple(sorted(command["id_comando"] for command in
++                                             command_catalog(cursor, row, actor.role).values())))
++
++
++@router.post("/vehiculos/{vehicle}/armado")
++async def arm(vehicle: Id, data: LeaseRequest, actor: Actor, db: Database, request: Request):
++    ws = request.app.state.websocket_manager
++    if vehicle != VEHICLE:
++        raise missing()
++    revision = await run_in_threadpool(check_buyer, db, actor.key, vehicle)
++    if (not ws.dispatch or actor.key not in ws.controllers
++            or not (token := await ws.physical.claim(actor.key, data.permiso_control, revision))):
++        raise conflict("El dispositivo o el turno físico no están disponibles.")
++    return {"permiso_control": token}
++
++
++@router.delete("/vehiculos/{vehicle}/armado", status_code=204)
++async def disarm(vehicle: Id, data: LeaseRequest, actor: Actor, db: Database, request: Request):
++    if vehicle != VEHICLE:
++        raise missing()
++    await run_in_threadpool(check_buyer, db, actor.key, vehicle)
++    await request.app.state.websocket_manager.physical.release(actor.key, data.permiso_control)
++    return Response(status_code=204)
++
+ 
+ def allowed_command(cursor, key, vehicle, command_id, *, lock=False, check_original=True):
+     actor, row = authorized_unit(cursor, key, vehicle, lock=lock)
+@@ -139,10 +187,22 @@ def save_movement(db, key, vehicle, command_id, demos_active):
+ 
+ 
+ @router.post("/vehiculos/{vehicle}/movimientos", response_model=MovementResponse)
+-async def move(vehicle: Id, data: MovementRequest, actor: Actor, db: Database, request: Request):
++async def move(vehicle: Id, data: PhysicalMovementRequest, actor: Actor, db: Database, request: Request):
+     app = request.app.state
++    physical = app.websocket_manager.physical
++    physical_mode = vehicle == VEHICLE and app.websocket_manager.dispatch
++    def authorized():
++        return physical.owns(actor.key, data.permiso_control)
++    if physical_mode and authorized() and (await run_in_threadpool(command_code, db, actor.key, vehicle, data.id_comando)) == 0:
++        await physical.emit("s")
+     async with app.platform_lock:
+         code = await run_in_threadpool(command_code, db, actor.key, vehicle, data.id_comando)
++        if physical_mode:
++            if code != 0 and not authorized():
++                raise conflict("Se requiere un turno físico vigente.")
++            hold = duration(code, data.duracion_ms, data.modalidad)
++            if hold is None:
++                raise conflict("La orden o su duración quedan fuera del control físico autorizado.")
+         dispatch = app.websocket_manager.dispatch_status(vehicle)
+         if dispatch["demo_original_pendiente"] and code not in (0, 128):
+             raise conflict("Interrumpe la DEMO original con CLAXON. DETENER sólo libera las salidas.")
+@@ -152,7 +212,12 @@ async def move(vehicle: Id, data: MovementRequest, actor: Actor, db: Database, r
+             await app.demo_execution_manager.cancel_vehicle(vehicle)
+         response = await run_in_threadpool(save_movement, db, actor.key, vehicle, data.id_comando,
+                                            app.demo_execution_manager.is_active(vehicle))
+-        await MovementEventPublisher(app.websocket_manager).publish(response)
++        if physical_mode:
++            event = MovementEvent.from_movement(response).model_dump(mode="json")
++            event.update(duracion_ms=hold, _authorized=authorized)
++            await app.websocket_manager.broadcast(vehicle, event)
++        else:
++            await MovementEventPublisher(app.websocket_manager).publish(response)
+         return response
+ 
+ 
+@@ -188,12 +253,26 @@ def verify_demo(db, actor, vehicle, demo, action, original_pending=False):
+ 
+ 
+ @router.post("/vehiculos/{vehicle}/demos/{demo}/ejecutar", response_model=DemoExecutionResponse, status_code=202)
+-async def start_demo(vehicle: Id, demo: Id, actor: Actor, db: Database, request: Request):
++async def start_demo(vehicle: Id, demo: Id, actor: Actor, db: Database, request: Request,
++                     data: LeaseRequest | None = None):
+     app = request.app.state
+     async with app.platform_lock:
+         pending = app.websocket_manager.dispatch_status(vehicle)["demo_original_pendiente"]
+         await run_in_threadpool(verify_demo, db, actor, vehicle, demo, "demo_inicio", pending)
+-        return await app.demo_execution_manager.start(vehicle, demo, AuthorizedDemo(db, actor))
++        physical = app.websocket_manager.physical
++        if vehicle != VEHICLE or not app.websocket_manager.dispatch:
++            return await app.demo_execution_manager.start(vehicle, demo, AuthorizedDemo(db, actor))
++        proof = (actor.key, data.permiso_control if data else None)
++        if not physical.owns(*proof):
++            raise conflict("Se requiere un turno físico vigente.")
++        if app.demo_execution_manager.is_active(vehicle):
++            raise conflict("Ya existe una DEMO activa o el servicio se está cerrando.")
++        physical.demo_lease = (*proof, demo)
++        try:
++            return await app.demo_execution_manager.start(vehicle, demo, AuthorizedDemo(db, actor, lambda: physical.owns(*proof)))
++        except BaseException:
++            physical.demo_lease = None
++            raise
+ 
+ 
+ @router.post("/vehiculos/{vehicle}/demos/{demo}/cancelar", response_model=DemoExecutionResponse)
+diff --git a/app/platform43/physical_e.py b/app/platform43/physical_e.py
+new file mode 100644
+index 0000000..d3e4112
+--- /dev/null
++++ b/app/platform43/physical_e.py
+@@ -0,0 +1,212 @@
++"""Bounded control for the installed forklift. The existing WSS dispatcher owns it."""
++import asyncio
++import time
++from dataclasses import dataclass
++from hmac import compare_digest, digest
++from secrets import token_hex, token_urlsafe
++from uuid import uuid4
++
++from starlette.concurrency import run_in_threadpool
++
++VEHICLE = 1
++PROTOCOL = "iot43-e1"
++DIRECTIONS = frozenset((1, 2, 4, 5, 6, 8, 9, 10))
++AUXILIARY = frozenset((16, 32, 128))
++LEASE_S = 3.5
++ACK_S = 1.5
++
++
++def signature(secret, text):
++    return digest(secret, text.encode("ascii"), "sha256").hex()
++
++
++def duration(code, millis, source):
++    if code in DIRECTIONS:
++        if millis is None:
++            return None
++        if 100 <= millis <= (10000 if source == "voz" else 5000):
++            return millis
++    elif code in AUXILIARY and (millis is None or 1 <= millis <= 1000):
++        return min(millis or 300, 300)
++    elif code == 0:
++        return 0
++    return None
++
++
++@dataclass(frozen=True)
++class Frame:
++    seq: int
++    event: str
++    code: int
++    millis: int
++    kind: str
++    sent: float
++
++
++class Peer:
++    def __init__(self, socket, key, validate):
++        self.socket, self.key, self.validate = socket, key, validate
++        self.nonce = token_hex(16)
++        self.seq = 0
++        self.ready = False
++        self.closed = False
++        self.last_ack = time.monotonic()
++        self.pending = {}
++        self.lock = asyncio.Lock()
++
++    async def send(self, kind, code=0, millis=0, event=None, allowed=None):
++        async with self.lock:
++            if allowed is not None and not allowed():
++                return None
++            if self.closed or len(self.pending) >= 16:
++                raise RuntimeError("Canal de dispositivo sin acuses.")
++            self.seq += 1
++            frame = Frame(self.seq, event or uuid4().hex, code, millis, kind, time.monotonic())
++            now = int(time.time() * 1000)
++            text = f"{kind}|{self.nonce}|{frame.seq}|{frame.event}|{code}|{millis}|{now}|1500"
++            self.pending[frame.seq] = frame
++            await asyncio.wait_for(self.socket.send_json({"p": text, "mac": signature(self.key, text)}), .6)
++            return frame
++
++    def accept(self, message):
++        if not isinstance(message, dict) or set(message) != {"p", "mac"}:
++            raise ValueError("Formato de ACK.")
++        text, mac = message["p"], message["mac"]
++        if (not isinstance(text, str) or not text.isascii() or len(text) > 120
++                or not isinstance(mac, str) or not mac.isascii() or len(mac) != 64
++                or not compare_digest(signature(self.key, text), mac)):
++            raise ValueError("Firma de ACK.")
++        kind, nonce, seq, event, code, state = text.split("|")
++        frame = self.pending.get(int(seq))
++        if (kind != "a" or nonce != self.nonce or frame is None or frame.event != event
++                or str(frame.seq) != seq or str(frame.code) != code or state not in ("ok", "rechazado")
++                or time.monotonic() - frame.sent > ACK_S):
++            raise ValueError("ACK fuera de secuencia.")
++        self.pending.pop(frame.seq)
++        if state != "ok":
++            raise ValueError("El dispositivo rechazó una trama.")
++        self.last_ack = time.monotonic()
++        if frame.seq == 1 and frame.kind == "n":
++            self.ready = True
++        return frame
++
++
++class PhysicalChannel:
++    def __init__(self, report):
++        self.report = report
++        self.peer = None
++        self.lease = None
++        self.demo_lease = None
++        self.revision = None
++        self.lease_lock = asyncio.Lock()
++
++    def ready(self):
++        return bool(self.peer and self.peer.ready and not self.peer.closed
++                    and time.monotonic() - self.peer.last_ack <= ACK_S)
++
++    def valid_lease(self):
++        return bool(self.ready() and self.lease and self.lease[2] > time.monotonic())
++
++    def owns(self, actor, token):
++        return bool(self.valid_lease() and isinstance(token, str) and token.isascii()
++                    and self.lease[0] == actor and compare_digest(self.lease[1], token))
++
++    async def claim(self, actor, token, revision=None):
++        async with self.lease_lock:
++            first = token is None
++            if not self.ready():
++                return None
++            if token is not None:
++                if not self.owns(actor, token):
++                    return None
++                if revision != self.revision:
++                    await self.revoke()
++                    return None
++            elif self.valid_lease():
++                return None
++            else:
++                # Drop an expired lease and establish neutral before a new operator can act.
++                if self.lease:
++                    await self.revoke()
++                if not self.ready():
++                    return None
++                token = token_urlsafe(32)
++            self.lease = (actor, token, time.monotonic() + LEASE_S)
++            self.revision = revision
++            peer = self.peer
++            if first and peer:
++                try:
++                    await peer.send("k")
++                except (OSError, RuntimeError, TimeoutError):
++                    await self.disconnect(peer)
++                    return None
++            if not self.owns(actor, token):
++                return None
++            return token
++
++    async def emit(self, kind, code=0, millis=0, event=None, allowed=None):
++        peer = self.peer
++        if not peer or not self.ready():
++            return
++        try:
++            frame = await peer.send(kind, code, millis, event, allowed)
++            if frame and event:
++                await self.report("despachado", frame)
++        except (OSError, RuntimeError, TimeoutError):
++            await self.disconnect(peer)
++
++    async def revoke(self):
++        self.lease = None
++        self.demo_lease = None
++        await self.emit("n")
++
++    async def release(self, actor, token):
++        async with self.lease_lock:
++            if self.owns(actor, token):
++                await self.revoke()
++
++    async def disconnect(self, peer):
++        peer.closed = True
++        if self.peer is peer:
++            self.lease = None
++            self.demo_lease = None
++            self.peer = None
++        try:
++            await asyncio.wait_for(peer.socket.close(code=1008), .6)
++        except (OSError, RuntimeError, TimeoutError):
++            pass
++
++    async def maintain(self, peer, enabled):
++        await peer.send("n")
++        async def receive():
++            while True:
++                frame = peer.accept(await peer.socket.receive_json())
++                if frame.kind in ("m", "d"):
++                    await self.report("ack_dispositivo", frame)
++
++        async def pulse():
++            next_auth = time.monotonic()
++            while True:
++                await asyncio.sleep(.32)
++                now = time.monotonic()
++                if (now - peer.last_ack > ACK_S
++                        or any(now - frame.sent > ACK_S for frame in peer.pending.values())):
++                    raise TimeoutError("Canal sin ACK reciente.")
++                if now >= next_auth:
++                    await run_in_threadpool(peer.validate)
++                    next_auth = now + 2
++                async with self.lease_lock:
++                    if self.lease and not self.valid_lease():
++                        await self.revoke()
++                    if peer.ready:
++                        await peer.send("k" if enabled() and self.valid_lease() else "p")
++        receiving = asyncio.create_task(receive())
++        pulsing = asyncio.create_task(pulse())
++        try:
++            done, _ = await asyncio.wait((receiving, pulsing), return_when=asyncio.FIRST_COMPLETED)
++            for task in done:
++                task.result()
++        finally:
++            for task in (receiving, pulsing):
++                task.cancel()
++            await asyncio.gather(receiving, pulsing, return_exceptions=True)
+diff --git a/app/platform43/sockets.py b/app/platform43/sockets.py
+index c209987..c0ec949 100644
+--- a/app/platform43/sockets.py
++++ b/app/platform43/sockets.py
+@@ -1,6 +1,7 @@
+ """WSS de navegador con ticket de un uso y canal de dispositivo independiente."""
+ import asyncio
+ import logging
++from datetime import UTC, datetime
+ from hmac import compare_digest
+ from secrets import token_urlsafe
+ from uuid import uuid4
+@@ -14,6 +15,7 @@ from app.websocket.events import InitialStateEvent
+ from app.websocket.manager import WebSocketManager
+ from .models import Id
+ from .operations import state
++from .physical_e import AUXILIARY, PROTOCOL, VEHICLE, PhysicalChannel, Peer
+ from .security import Actor, Database, authorized_unit, digest, missing, one, unit
+ 
+ logger = logging.getLogger(__name__)
+@@ -96,6 +98,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+         actor, version = await run_in_threadpool(consume, db, protocol[1], vehicle)
+         sub = Subscription(socket, db, vehicle, actor, version)
+         await app.websocket_manager.connect(vehicle, sub, lambda: run_in_threadpool(sub.check, initial=True))
++        if vehicle == VEHICLE:
++            app.websocket_manager.controllers.setdefault(actor.key, set()).add(sub)
+         await maintain(socket, sub.check)
+     except asyncio.CancelledError:
+         pass
+@@ -110,6 +114,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+         if sub:
+             with CancelScope(shield=True):
+                 await app.websocket_manager.disconnect(vehicle, sub, close=False)
++                if vehicle == VEHICLE:
++                    await app.websocket_manager.controller_lost(sub.actor.key, sub)
+ 
+ 
+ def verify_device(db, vehicle, key):
+@@ -130,8 +136,35 @@ class PlatformEvents(WebSocketManager):
+         self.devices = {}
+         self.device_lock = asyncio.Lock()
+         self.original_pending = set()
++        self.physical = PhysicalChannel(self.report_physical)
++        self.controllers = {}
++
++    async def controller_lost(self, actor, sub):
++        slots = self.controllers.get(actor)
++        if slots is None:
++            return
++        slots.discard(sub)
++        if slots:
++            return
++        self.controllers.pop(actor, None)
++        async with self.physical.lease_lock:
++            if self.physical.lease and self.physical.lease[0] == actor and actor not in self.controllers:
++                await self.physical.revoke()
++
++    async def report_physical(self, phase, frame):
++        await super().broadcast(VEHICLE, {
++            "tipo_evento": phase, "id_evento": uuid4().hex, "id_vehiculo": VEHICLE,
++            "id_movimiento": frame.event, "codigo": frame.code, "duracion_ms": frame.millis,
++            "timestamp": datetime.now(UTC).isoformat(),
++        })
+ 
+     def dispatch_status(self, vehicle):
++        if vehicle == VEHICLE:
++            ready = self.physical.ready()
++            return {"estado": ("inhibido" if not self.dispatch else
++                               "disponible_con_ack" if ready else "sin_dispositivo"),
++                    "protocolo_dispositivo": PROTOCOL, "dispositivo_listo": ready,
++                    "demo_original": False, "demo_original_pendiente": False}
+         device = self.devices.get(vehicle)
+         return {
+             "estado": "inhibido" if not self.dispatch else "sin_dispositivo" if device is None else "disponible_sin_ack",
+@@ -142,6 +175,24 @@ class PlatformEvents(WebSocketManager):
+     async def to_device(self, vehicle, event, should_send=None):
+         if not self.dispatch:
+             return "inhibido"
++        if vehicle == VEHICLE:
++            if should_send is not None and not should_send():
++                return "cancelado"
++            kind, code = event["tipo_evento"], event.get("codigo")
++            if kind in ("demo_fin", "demo_cancelada", "demo_error"):
++                await self.physical.emit("s")
++                self.physical.demo_lease = None
++            elif kind in ("movimiento", "demo_movimiento") and (code == 0 or self.physical.valid_lease()):
++                def allowed():
++                    if kind == "demo_movimiento":
++                        demo = self.physical.demo_lease
++                        return bool(demo and demo[2] == event["id_demo"] and self.physical.owns(*demo[:2]))
++                    return code == 0 or authorized()
++                authorized = event.get("_authorized", lambda: False)
++                millis = min(event["duracion_ms"], 300) if code in AUXILIARY else event["duracion_ms"]
++                await self.physical.emit("d" if kind == "demo_movimiento" else "m",
++                                         code, millis, event["id_evento"], allowed)
++            return "canal_firmado"
+         kind, code = event.get("tipo_evento"), event.get("codigo")
+         async with self.device_lock:
+             device = self.devices.get(vehicle)
+@@ -173,15 +224,25 @@ class PlatformEvents(WebSocketManager):
+             return "enviado_sin_ack"
+ 
+     async def stop_device(self, vehicle):
++        if vehicle == VEHICLE:
++            await self.physical.revoke()
++            return "inhibido" if not self.dispatch else "canal_firmado"
+         return await self.to_device(vehicle, {
+             "tipo_evento": "demo_cancelada", "id_vehiculo": vehicle, "id_evento": uuid4().hex,
+         })
+ 
+     async def broadcast(self, vehicle_id, event, *, should_send=None):
++        if vehicle_id == VEHICLE and self.dispatch:
++            visible = {key: value for key, value in event.items() if key != "_authorized"}
++            await super().broadcast(vehicle_id, {**visible, "fisico": True}, should_send=should_send)
++            await self.to_device(vehicle_id, event, should_send)
++            return
+         await self.to_device(vehicle_id, event, should_send)
+         await super().broadcast(vehicle_id, event, should_send=should_send)
+ 
+     async def close_all(self):
++        if self.physical.peer:
++            await self.physical.disconnect(self.physical.peer)
+         async with self.device_lock:
+             devices = tuple(self.devices.values())
+             self.devices.clear()
+@@ -203,6 +264,25 @@ async def device(socket: WebSocket, vehicle: Id, db: Database):
+         verify_device(db, vehicle, key)
+ 
+     events = app.websocket_manager
++    if vehicle == VEHICLE:
++        if socket.headers.getlist("x-iot-device") != [PROTOCOL] or not credentials[0].isascii():
++            await socket.close(code=1008)
++            return
++        peer = Peer(socket, credentials[0][7:].encode("ascii"), validate)
++        try:
++            await run_in_threadpool(validate)
++            async with events.device_lock:
++                if events.physical.peer is not None:
++                    await socket.close(code=1008)
++                    return
++                await socket.accept()
++                events.physical.peer = peer
++            await events.physical.maintain(peer, lambda: events.dispatch)
++        except (ValueError, OSError, TimeoutError, HTTPException, DatabaseError, WebSocketDisconnect, RuntimeError):
++            logger.info("Canal firmado del montacargas cerrado.")
++        finally:
++            await events.physical.disconnect(peer)
++        return
+     accepted = False
+     try:
+         await run_in_threadpool(validate)
+diff --git a/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino b/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
+index 003021a..3b3da6b 100644
+--- a/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
++++ b/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
+@@ -12,6 +12,12 @@ static_assert(sizeof(IOT43_AP_PASSWORD) >= 9 && sizeof(IOT43_AP_PASSWORD) <= 64,
+ #error "La compilacion 4.3 requiere Platform43Secrets.h aprovisionado."
+ #endif
+ 
++#ifdef IOT43_PHASE_E
++static_assert(IOT43_DEVICE_ID == 1, "El candidato E corresponde a la unidad RC-IOT-001.");
++#include "PhaseEControl.h"
++PhaseEControl controlE;
++#endif
++
+ // =====================================================
+ // CONFIGURACION GENERAL
+ // =====================================================
+@@ -45,7 +51,9 @@ const uint16_t AWS_PORT = 443;
+ #define IOT43_TEXT(x) IOT43_TEXT_INNER(x)
+ const char* AWS_WS_PATH = "/plataforma/ws/dispositivos/" IOT43_TEXT(IOT43_DEVICE_ID);
+ const char* IOT43_AUTH_HEADER = "Authorization: Bearer " IOT43_DEVICE_TOKEN
+-#ifdef IOT43_ENABLE_PHYSICAL_DEMO
++#if defined(IOT43_PHASE_E)
++  "\r\nX-IoT-Device: iot43-e1"
++#elif defined(IOT43_ENABLE_PHYSICAL_DEMO)
+   "\r\nX-IoT-Demo: q6-q7-v1"
+ #endif
+   ;
+@@ -925,6 +933,9 @@ private:
+   void manejarEvento(WStype_t tipo, uint8_t* payload, size_t longitud) {
+     switch (tipo) {
+       case WStype_DISCONNECTED:
++#ifdef IOT43_PHASE_E
++        controlE.disconnected();
++#endif
+         websocketConectado = false;
+         demoActiva = false;
+         pasoDemoActivo = false;
+@@ -938,6 +949,9 @@ private:
+         break;
+ 
+       case WStype_CONNECTED:
++#ifdef IOT43_PHASE_E
++        controlE.disconnected();
++#endif
+ #ifdef IOT43_DEVICE_ID
+         finalizarDemoLocal();
+ #endif
+@@ -955,6 +969,12 @@ private:
+         break;
+ 
+       case WStype_TEXT:
++#ifdef IOT43_PHASE_E
++        if (!controlE.receive(webSocket, payload, longitud)) {
++          controlE.disconnected();
++          webSocket.disconnect();
++        }
++#else
+         Serial.println();
+         Serial.println("========================================");
+         Serial.println("       EVENTO RECIBIDO DESDE AWS");
+@@ -964,6 +984,7 @@ private:
+         Serial.println();
+         Serial.println("========================================");
+         procesarJSON(payload, longitud);
++#endif
+         break;
+ 
+       case WStype_PING:
+@@ -971,6 +992,9 @@ private:
+         break;
+ 
+       case WStype_ERROR:
++#ifdef IOT43_PHASE_E
++        controlE.disconnected();
++#endif
+         Serial.println("[AWS] Error WebSocket/TLS: parada segura.");
+         websocketConectado = false;
+         demoActiva = false;
+@@ -1023,6 +1047,9 @@ public:
+ 
+   void actualizar(bool wifiConectado) {
+     if (!wifiConectado) {
++#ifdef IOT43_PHASE_E
++      controlE.disconnected();
++#endif
+       demoActiva = false;
+       pasoDemoActivo = false;
+ 
+@@ -1071,6 +1098,9 @@ void procesarSerial() {
+   }
+ 
+   if (comando == 'R') {
++#ifdef IOT43_PHASE_E
++    controlE.localStop();
++#endif
+     grua.paradaSeguridad();
+     gestorWiFi.borrarCredencialesYReiniciar(
+       "Comando R desde Monitor Serie"
+@@ -1078,6 +1108,11 @@ void procesarSerial() {
+     return;
+   }
+ 
++#ifdef IOT43_PHASE_E
++  if (comando == '0') controlE.localStop();
++  return;
++#endif
++
+ #ifdef IOT43_DEVICE_ID
+   if (clienteAWS.conectado()) {
+     if (comando != '0' && comando != 'C') return;
+@@ -1089,6 +1124,9 @@ void procesarSerial() {
+ 
+ void setup() {
+   Serial.begin(115200);
++#ifdef IOT43_PHASE_E
++  PhaseEOutput::begin();
++#endif
+   delay(100);
+ 
+   Serial.println();
+@@ -1097,7 +1135,9 @@ void setup() {
+   Serial.println("       EXCAVADORA IoT - AWS");
+   Serial.println("========================================");
+ 
++#ifndef IOT43_PHASE_E
+   grua.iniciar();
++#endif
+   gestorWiFi.iniciar();
+ 
+   Serial.println();
+diff --git a/firmware/Excavadora_IoT_AWS/PhaseEControl.h b/firmware/Excavadora_IoT_AWS/PhaseEControl.h
+new file mode 100644
+index 0000000..f3eeb12
+--- /dev/null
++++ b/firmware/Excavadora_IoT_AWS/PhaseEControl.h
+@@ -0,0 +1,203 @@
++#pragma once
++
++#include <ArduinoJson.h>
++#include <WebSocketsClient.h>
++#include <bearssl/bearssl.h>
++#include <sys/time.h>
++
++// D5/D6/D7 are GPIO 14/12/13 on the existing NodeMCU and 74HC595.
++namespace PhaseEOutput {
++constexpr uint32_t data = 1U << 14;
++constexpr uint32_t clock = 1U << 12;
++constexpr uint32_t latch = 1U << 13;
++volatile uint16_t remaining = 0;
++volatile uint16_t lease = 0;
++volatile uint8_t active = 0;
++volatile bool leaseFault = false;
++
++// The timer runs even while TLS, network I/O or the main loop is stalled.
++inline void IRAM_ATTR write(uint8_t value) {
++  GPOC = latch;
++  for (uint8_t mask = 128; mask; mask >>= 1) {
++    if (value & mask) GPOS = data;
++    else GPOC = data;
++    GPOS = clock;
++    GPOC = clock;
++  }
++  GPOS = latch;
++}
++
++void IRAM_ATTR tick() {
++  if (lease) --lease;
++  if (remaining) --remaining;
++  if (active && (!remaining || !lease)) {
++    if (!lease) leaseFault = true;
++    write(0);
++    active = 0;
++    remaining = 0;
++  }
++}
++
++void stop(bool revoke = false) {
++  noInterrupts();
++  write(0);
++  remaining = 0;
++  active = 0;
++  if (revoke) lease = 0;
++  interrupts();
++}
++
++void begin() {
++  pinMode(14, OUTPUT);
++  pinMode(12, OUTPUT);
++  pinMode(13, OUTPUT);
++  GPOC = data | clock | latch;
++  stop(true);
++  timer1_attachInterrupt(tick);
++  timer1_enable(TIM_DIV16, TIM_EDGE, TIM_LOOP);
++  timer1_write(50000);  // 10 ms at 80 MHz / 16
++  Serial.println("[E] Arranque: registro en cero; temporizador y watchdog activos.");
++}
++
++bool apply(uint8_t code, uint16_t ms) {
++  if (!code) {
++    stop();
++    return true;
++  }
++  stop();
++  delay(30);
++  noInterrupts();
++  const bool allowed = lease > 0;
++  if (allowed) {
++    remaining = ms / 10;
++    active = code;
++    write(code);
++  }
++  interrupts();
++  return allowed;
++}
++}
++
++class PhaseEControl {
++  char nonce[33] = {};
++  uint32_t seq = 0;
++  bool locked = false;
++
++  static void mac(const char* text, char* result) {
++    br_hmac_key_context key;
++    br_hmac_context context;
++    unsigned char value[32];
++    const char hex[] = "0123456789abcdef";
++    br_hmac_key_init(&key, &br_sha256_vtable, IOT43_DEVICE_TOKEN, sizeof(IOT43_DEVICE_TOKEN) - 1);
++    br_hmac_init(&context, &key, sizeof(value));
++    br_hmac_update(&context, text, strlen(text));
++    br_hmac_out(&context, value);
++    for (size_t i = 0; i < sizeof(value); ++i) {
++      result[i * 2] = hex[value[i] >> 4];
++      result[i * 2 + 1] = hex[value[i] & 15];
++    }
++    result[64] = 0;
++  }
++
++  static bool hexId(const char* value) {
++    return strlen(value) == 32 && strspn(value, "0123456789abcdef") == 32;
++  }
++
++  static bool duration(char kind, uint32_t code, uint32_t ms) {
++    if (code == 0) return ms == 0 || (kind == 'd' && ms >= 30 && ms <= 12000);
++    switch (code) {
++      case 1: case 2: case 4: case 5: case 6: case 8: case 9: case 10:
++        return kind == 'd' ? ms >= 30 && ms <= 12000 : ms >= 100 && ms <= 10000;
++      case 16: case 32: case 128:
++        return ms >= 10 && ms <= 300;
++      default:
++        return false;  // Q6 requires separately verified cancellation.
++    }
++  }
++
++public:
++  void disconnected() {
++    PhaseEOutput::stop(true);
++    PhaseEOutput::leaseFault = false;
++    nonce[0] = 0;
++    seq = 0;
++  }
++
++  void localStop() {
++    locked = true;
++    disconnected();
++    Serial.println("[E] STOP local enclavado. Reinicia el ESP antes de volver a armar.");
++  }
++
++  bool receive(WebSocketsClient& socket, const uint8_t* data, size_t size) {
++    if (locked || PhaseEOutput::leaseFault || size > 256) return false;
++    JsonDocument json;
++    if (deserializeJson(json, data, size)) return false;
++    const char* payload = json["p"] | "";
++    const char* signedMac = json["mac"] | "";
++    if (strlen(payload) >= 160 || strlen(signedMac) != 64) return false;
++    char expected[65];
++    mac(payload, expected);
++    uint8_t diff = 0;
++    for (size_t i = 0; i < 64; ++i) diff |= expected[i] ^ signedMac[i];
++    if (diff) return false;
++    char fields[160];
++    strcpy(fields, payload);
++    char* tokens[8];
++    char* rest = fields;
++    for (char*& token : tokens) {
++      token = strsep(&rest, "|");
++      if (token == nullptr) return false;
++    }
++    if (rest || strlen(tokens[0]) != 1 || !hexId(tokens[1]) || !hexId(tokens[3])) return false;
++    for (const auto index : {2, 4, 5, 6, 7}) {
++      if (!tokens[index][0] || strspn(tokens[index], "0123456789") != strlen(tokens[index])) return false;
++    }
++    const char kind = tokens[0][0];
++    const unsigned long next = strtoul(tokens[2], nullptr, 10);
++    const unsigned long code = strtoul(tokens[4], nullptr, 10);
++    const unsigned long ms = strtoul(tokens[5], nullptr, 10);
++    const uint64_t issued = strtoull(tokens[6], nullptr, 10);
++    const unsigned long ttl = strtoul(tokens[7], nullptr, 10);
++    timeval wall;
++    gettimeofday(&wall, nullptr);
++    const uint64_t now = static_cast<uint64_t>(wall.tv_sec) * 1000 + wall.tv_usec / 1000;
++    if (next != seq + 1 || ttl != 1500 || issued > now + 400 || now > issued + ttl) return false;
++    if (!seq) {
++      if (kind != 'n' || code || ms) return false;
++      memcpy(nonce, tokens[1], sizeof(nonce));
++    } else if (strcmp(nonce, tokens[1])) return false;
++    seq = next;
++
++    bool done = false;
++    if (kind == 'n' && code == 0 && ms == 0) {
++      PhaseEOutput::stop(true);
++      done = true;
++      Serial.println("[E] STOP firmado: salidas en cero.");
++    } else if (kind == 's' && code == 0 && ms == 0) {
++      PhaseEOutput::stop();
++      done = true;
++    } else if (kind == 'p' && code == 0 && ms == 0) {
++      PhaseEOutput::stop(true);
++      done = true;
++    } else if (kind == 'k' && code == 0 && ms == 0) {
++      noInterrupts();
++      PhaseEOutput::lease = 105;
++      interrupts();
++      done = true;
++    } else if ((kind == 'm' || kind == 'd') && duration(kind, code, ms)) {
++      done = PhaseEOutput::apply(code, ms);
++      if (done) Serial.printf("[E] Salida %lu aplicada; plazo %lu ms.\n", code, ms);
++    }
++    if (!done) PhaseEOutput::stop(true);
++    char ack[128];
++    snprintf(ack, sizeof(ack), "a|%s|%lu|%s|%lu|%s", nonce, next, tokens[3], code, done ? "ok" : "rechazado");
++    mac(ack, expected);
++    JsonDocument response;
++    response["p"] = ack;
++    response["mac"] = expected;
++    String encoded;
++    serializeJson(response, encoded);
++    return socket.sendTXT(encoded) && done;
++  }
++};
+diff --git a/tests/test_phase_e.py b/tests/test_phase_e.py
+new file mode 100644
+index 0000000..2cdf63d
+--- /dev/null
++++ b/tests/test_phase_e.py
+@@ -0,0 +1,122 @@
++import asyncio
++import time
++from types import SimpleNamespace
++
++import pytest
++
++from app.platform43.operations import PhysicalMovementRequest
++from app.platform43.physical_e import Peer, PhysicalChannel, duration, signature
++from app.platform43.sockets import PlatformEvents
++
++
++class Socket:
++    def __init__(self):
++        self.sent = []
++        self.closed = False
++
++    async def send_json(self, data):
++        self.sent.append(data)
++
++    async def close(self, code):
++        self.closed = True
++
++
++def ack(peer, frame, state="ok", key=None):
++    text = f"a|{peer.nonce}|{frame.seq}|{frame.event}|{frame.code}|{state}"
++    return {"p": text, "mac": signature(key or peer.key, text)}
++
++
++def test_protocol_verified_initial_stop_and_forgery_replay():
++    async def exercise():
++        socket = Socket()
++        peer = Peer(socket, b"synthetic-credential", lambda: None)
++        frame = await peer.send("n")
++        text = socket.sent[0]["p"]
++        assert text.split("|")[:6] == ["n", peer.nonce, "1", frame.event, "0", "0"]
++        assert signature(peer.key, text) == socket.sent[0]["mac"]
++        with pytest.raises(ValueError):
++            peer.accept(ack(peer, frame, key=b"different"))
++        assert not peer.ready
++        peer.accept(ack(peer, frame))
++        assert peer.ready
++        with pytest.raises(ValueError):
++            peer.accept(ack(peer, frame))
++        new_peer = Peer(Socket(), peer.key, lambda: None)
++        await new_peer.send("n", event=frame.event)
++        with pytest.raises(ValueError):
++            new_peer.accept(ack(peer, frame))
++    asyncio.run(exercise())
++
++
++def test_physical_lease_exclusive_expiry_and_no_unsigned_delivery():
++    async def exercise():
++        events = PlatformEvents(dispatch=True, device_connections=True)
++        peer = Peer(Socket(), b"synthetic-credential", lambda: None)
++        events.physical.peer = peer
++        assert events.dispatch_status(1)["estado"] == "sin_dispositivo"
++        assert await events.physical.claim(b"buyer", None) is None
++        peer.accept(ack(peer, await peer.send("n")))
++        assert events.dispatch_status(1)["estado"] == "disponible_con_ack"
++        lease = await events.physical.claim(b"buyer", None)
++        assert await events.physical.claim(b"other", None) is None
++        assert not events.physical.owns(b"other", lease)
++        assert not events.dispatch_status(1)["demo_original"]
++        obj = {"tipo_evento": "movimiento", "codigo": 1, "duracion_ms": 5000, "id_evento": "a" * 32}
++        before = len(peer.socket.sent)
++        await events.to_device(1, obj)
++        assert len(peer.socket.sent) == before
++        await events.to_device(1, {**obj, "_authorized": lambda: events.physical.owns(b"buyer", lease)})
++        assert "|1|5000|" in peer.socket.sent[-1]["p"]
++        events.physical.lease = (b"buyer", lease, time.monotonic() - 1)
++        assert await events.physical.claim(b"buyer", lease) is None
++        await events.to_device(1, obj)
++        assert len(peer.socket.sent) == before + 1
++        await events.physical.revoke()
++        assert peer.socket.sent[-1]["p"].startswith("n|")
++        await events.physical.disconnect(peer)
++        assert not events.physical.owns(b"buyer", lease)
++        assert events.dispatch_status(1)["estado"] == "sin_dispositivo"
++    asyncio.run(exercise())
++
++
++def test_inhibited_mode_preserves_sql_publications_without_gpio():
++    async def exercise():
++        events = PlatformEvents(dispatch=False, device_connections=True)
++        peer = Peer(Socket(), b"synthetic-credential", lambda: None)
++        events.physical.peer = peer
++        peer.accept(ack(peer, await peer.send("n")))
++        state = events.dispatch_status(1)
++        assert state["estado"] == "inhibido" and state["dispositivo_listo"]
++        result = await events.to_device(1, {"tipo_evento": "movimiento", "id_evento": "b" * 32, "codigo": 8})
++        assert result == "inhibido"
++        assert len(peer.socket.sent) == 1
++    asyncio.run(exercise())
++
++
++def test_durations_on_old_and_signed_contract():
++    assert PhysicalMovementRequest(id_comando=99).duracion_ms is None
++    assert duration(1, None, "manual") is None
++    for source in ("manual", "gestos", "sensores"):
++        assert duration(5, 5000, source) == 5000
++        assert duration(5, 5001, source) is None
++    assert duration(10, 10000, "voz") == 10000
++    assert duration(10, 10001, "voz") is None
++    assert duration(128, 500, "sensores") == 300
++    assert duration(0, 10000, "voz") == 0
++    assert duration(64, 300, "voz") is None
++
++
++def test_physical_lease_is_bound_to_browser_session_and_released_on_disconnect():
++    async def exercise():
++        events = PlatformEvents(dispatch=True, device_connections=True)
++        events.physical.peer = peer = Peer(Socket(), b"synthetic-credential", lambda: None)
++        peer.accept(ack(peer, await peer.send("n")))
++        control, monitor = object(), object()
++        events.controllers = {b"buyer": {control}, b"observer": {monitor}}
++        lease = await events.physical.claim(b"buyer", None)
++        await events.controller_lost(b"observer", monitor)
++        assert events.physical.owns(b"buyer", lease)
++        await events.controller_lost(b"buyer", control)
++        assert not events.physical.owns(b"buyer", lease)
++        assert peer.socket.sent[-1]["p"].startswith("n|")
++    asyncio.run(exercise())

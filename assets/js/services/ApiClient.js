@@ -152,7 +152,7 @@ export class ApiClient {
   getDispatch({ signal } = {}) {
     return this.#request(`${this.#vehiclePath}/despacho`, {
       signal,
-      validate: data => ['inhibido', 'sin_dispositivo', 'disponible_sin_ack'].includes(data?.estado) &&
+      validate: data => ['inhibido', 'sin_dispositivo', 'disponible_sin_ack', 'disponible_con_ack'].includes(data?.estado) &&
         typeof data.demo_original === 'boolean' && typeof data.demo_original_pendiente === 'boolean',
     });
   }
@@ -176,11 +176,25 @@ export class ApiClient {
     });
   }
 
-  async sendCommand(id) {
+  maintainPhysicalControl(permit = null) {
+    return this.#request(`${this.#vehiclePath}/armado`, {
+      method: 'POST', body: { permiso_control: permit }, timeoutMs: 2400,
+      validate: data => typeof data?.permiso_control === 'string' && /^[A-Za-z0-9_-]{43}$/.test(data.permiso_control),
+    });
+  }
+
+  releasePhysicalControl(permit) {
+    return this.#request(`${this.#vehiclePath}/armado`, {
+      method: 'DELETE', body: { permiso_control: permit }, expectedStatus: 204,
+      timeoutMs: 2400, decode: () => null, validate: data => data === null,
+    });
+  }
+
+  async sendCommand(id, physical) {
     if (!isEntityId(id)) throw new ApiError('input', 'El identificador del comando no es válido.');
     return this.#request(`${this.#vehiclePath}/movimientos`, {
       method: 'POST',
-      body: { id_comando: id },
+      body: { id_comando: id, ...physical },
       validate: data => isRecord(data) && data.resultado === 'ok' &&
         data.id_vehiculo === this.#vehicleId && data.id_comando === id &&
         isName(data.comando) && isCode(data.codigo) && isNullableTimestamp(data.fecha_actualizacion) &&
@@ -188,9 +202,10 @@ export class ApiClient {
     });
   }
 
-  async startDemo(id) {
+  async startDemo(id, permit) {
     return this.#request(`${this.#demoPath(id)}/ejecutar`, {
       method: 'POST',
+      body: permit ? { permiso_control: permit } : undefined,
       expectedStatus: 202,
       validate: data => this.#matchesDemo(data, id, 'iniciada'),
     });

@@ -32,6 +32,11 @@ function isEvent(event, vehicleId) {
     return isEntityId(event.id_comando) && isName(event.comando) && isCode(event.codigo) &&
       typeof event.conectado === 'boolean' && event.origen === 'API';
   }
+  if (['despachado', 'ack_dispositivo'].includes(event.tipo_evento)) {
+    return typeof event.id_movimiento === 'string' && /^[0-9a-f]{32}$/.test(event.id_movimiento) &&
+      isCode(event.codigo) && isMilliseconds(event.duracion_ms) && event.duracion_ms <= 12000 &&
+      typeof event.timestamp === 'string';
+  }
   if (!DEMO_EVENTS.has(event.tipo_evento) || !isEntityId(event.id_demo) || !isNullableText(event.nombre_demo)) {
     return false;
   }

@@ -1,0 +1,39 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const base = '4561b8aee97587b4eb77c17bb09692e6f1ca861f';
+const here = dirname(fileURLToPath(import.meta.url));
+const output = resolve(here, '../../.cache/phase-e');
+const backend = resolve(process.argv[2] || join(output, 'backend'));
+const git = (...args) => execFileSync('git', ['-C', backend, ...args], { encoding: 'utf8' });
+if (git('rev-parse', 'HEAD').trim() !== base) throw Error('Revisión de backend inesperada.');
+const staged = join(output, 'ec2');
+const app = ['auth.py', 'demos.py', 'operations.py', 'sockets.py', 'physical_e.py']
+  .map(name => 'app/platform43/' + name);
+const sketch = 'firmware/Excavadora_IoT_AWS/';
+const firmware = ['Excavadora_IoT_AWS.ino', 'PhaseEControl.h'].map(name => sketch + name);
+const test = 'tests/test_phase_e.py';
+const sha = text => createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
+const manifest = { base, files: [] };
+for (const path of app) {
+  const previous = path.endsWith('/physical_e.py') ? null : sha(git('show', base + ':' + path));
+  const next = await readFile(join(backend, path), 'utf8');
+  const destination = join(staged, 'payload', path);
+  await mkdir(dirname(destination), { recursive: true });
+  await writeFile(destination, next);
+  manifest.files.push({ path, before: previous, after: sha(next) });
+}
+await cp(join(here, 'Apply-PhaseE.ps1'), join(staged, 'Apply-PhaseE.ps1'));
+await writeFile(join(staged, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+for (const path of firmware) {
+  const destination = join(output, path);
+  await mkdir(dirname(destination), { recursive: true });
+  await cp(join(backend, path), destination);
+}
+const paths = [...app, ...firmware, test];
+git('add', '--', ...paths);
+await writeFile(join(here, 'release.patch'), git('diff', '--cached', '--binary', base, '--', ...paths));
+console.log('Paquete EC2 y sketch preparados sin credenciales.');

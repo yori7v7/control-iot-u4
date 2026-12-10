@@ -59,7 +59,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
       const transport = real();
       if (transport) {
         const duration = held ? TWIN_MOTION_LIMITS.maxDurationMs : durationMs;
-        if (!transport.send(code, duration)) return false;
+        if (!transport.send(code, duration, mode)) return false;
         if (held) source.heldDirection = code;
         return true;
       }

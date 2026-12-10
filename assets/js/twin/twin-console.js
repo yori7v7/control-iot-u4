@@ -27,9 +27,11 @@ const practiceRun = [[1, 900], [0, 250], [4, 900], [0, 250], [0, 100]];
 const decimal = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const commandLabel = code => formatCommandName(TWIN_COMMANDS[code]);
 const deviceLabels = { inhibido: 'Despacho inhibido · conexión no informada',
-  sin_dispositivo: 'Sin dispositivo conectado', disponible_sin_ack: 'Conectado · sin ACK' };
+  sin_dispositivo: 'Sin dispositivo conectado', disponible_sin_ack: 'Conectado · sin ACK',
+  disponible_con_ack: 'Conectado · ACK firmado' };
 const eventLabels = { demo_inicio: 'DEMO iniciada', demo_fin: 'DEMO finalizada',
-  demo_cancelada: 'DEMO cancelada', demo_error: 'DEMO interrumpida' };
+  demo_cancelada: 'DEMO cancelada', demo_error: 'DEMO interrumpida',
+  despachado: 'Despachado', ack_dispositivo: 'ACK del dispositivo' };
 
 export function mountTwinConsole({ signal, voiceToken, platform = () => null }) {
   if (signal.aborted) return;
@@ -147,7 +149,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
 
   function renderManual() {
     dashboard.setControl({ armed: true, canCommand: manualAvailable, canStop: ready, catalogReady: ready,
-      catalogStatus: operation.value === 'demo' ? 'DEMO local' : 'REAL lógico · despacho inhibido' });
+      catalogStatus: operation.value === 'demo' ? 'DEMO local' :
+        realState?.physical ? 'REAL físico · turno activo' : 'REAL lógico · despacho inhibido' });
   }
 
   function manualMode(source) {
@@ -178,7 +181,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   function showOperation() {
     const remote = operation.value === 'real';
     const monitoring = activeView === 'monitoreo';
-    text(select('[data-arm-status]'), remote && realState?.armed ? 'REAL armado · lógico' : 'REAL desarmado');
+    text(select('[data-arm-status]'), remote && realState?.armed
+      ? (realState.physical ? 'REAL armado · físico' : 'REAL armado · lógico') : 'REAL desarmado');
     select('.twin-real-status').hidden = !remote || !realState;
     select('[data-real-access]').hidden = !remote || Boolean(realState);
     select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
@@ -190,7 +194,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     select('[data-transcript]').readOnly = remote;
     arm.hidden = monitoring;
     arm.disabled = !ready || (!realState?.armed && !real?.canArm());
-    text(arm, realState?.armed ? 'Desarmar REAL' : 'Armar registro lógico');
+    text(arm, realState?.armed ? 'Desarmar REAL' :
+      realState?.offeringPhysical ? 'Armar control físico' : 'Armar registro lógico');
     text(select('[data-full-stop]'), remote ? 'Detener gemelo' : 'Detener simulación');
     text(readouts.state.previousElementSibling, remote ? 'Pose estimada' : 'Estado');
   }
@@ -212,7 +217,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     realState = state;
     indicators.set('ws', state.ws === 'connected' && !state.ready ? 'checking' : state.ws);
     text(select('[data-real-status]'), state.phase);
-    text(select('[data-real-device]'), deviceLabels[state.dispatch?.estado] || 'Sin verificar');
+    text(select('[data-real-device]'), state.dispatch?.estado === 'inhibido' && state.dispatch.dispositivo_listo
+      ? 'ACK firmado · despacho inhibido' : deviceLabels[state.dispatch?.estado] || 'Sin verificar');
     text(select('[data-real-groq]'), !state.groq ? 'Sin verificar' : !state.groq.configurado ? 'Sin configurar'
       : state.groq.conectividad === 'respuesta_observada' ? 'Respuesta observada' : 'Conectividad sin verificar');
     text(select('[data-real-stored]'), realRole === 'invitado' ? 'El backend reserva el historial a compradores.'
@@ -220,7 +226,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     if (state.events !== lastEvents) {
       lastEvents = state.events;
       rows(select('[data-real-events]'), state.events.map(event => ({
-        label: eventLabels[event.tipo_evento] || formatCommandName(event.comando),
+        label: eventLabels[event.tipo_evento]
+          ? [eventLabels[event.tipo_evento], event.tipo_evento === 'despachado' || event.tipo_evento === 'ack_dispositivo'
+            ? commandLabel(event.codigo) : ''].filter(Boolean).join(' · ') : formatCommandName(event.comando),
         detail: 'WSS · ' + event.timestamp,
       })));
     }
@@ -275,6 +283,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     real = createTwinSync({
       vehicleId: session.vehicleId, api, sessionValid: session.sessionValid,
+      physicalBuyer: session.vehicleId === 1 && session.role === 'usuario',
       localClock: socketUrl.protocol === 'ws:',
       connect: ({ signal: socketSignal, ...callbacks }) => new WebSocketClient({
         ...callbacks, url: socketUrl.href, vehicleId: session.vehicleId, expectedProtocol: 'iot43',
