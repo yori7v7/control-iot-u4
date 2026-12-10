@@ -46,6 +46,14 @@ for (const path of betaVendorPaths) {
 }
 await cp(join(root, 'assets/vendor/mediapipe/LICENSE'), join(beta, 'assets/vendor/mediapipe/LICENSE'));
 await cp(join(root, 'node_modules/three/LICENSE'), join(beta, 'vendor/three/LICENSE'));
+const shared = join(beta, 'compartido/v1.0.0');
+const sharedPaths = ['twin-embed', 'twin-model', 'twin-wheels', 'twin-mast',
+  'twin-geometry', 'twin-motion', 'twin-renderer'].map(name => 'assets/js/twin/' + name + '.js');
+for (const path of [...sharedPaths, 'assets/js/ui/commandLabels.js', 'assets/css/twin-embed.css']) {
+  await mkdir(dirname(join(shared, path)), { recursive: true });
+  await cp(join(beta, path), join(shared, path));
+}
+await cp(join(beta, 'vendor/three'), join(shared, 'vendor/three'), { recursive: true });
 await writeFile(join(output, '.nojekyll'), '');
 
 const checks = await tree(output);

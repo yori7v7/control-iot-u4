@@ -1,0 +1,110 @@
+import { createForkliftModel } from './twin-model.js';
+import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
+import { createTwinRenderer } from './twin-renderer.js';
+import { formatCommandName } from '../ui/commandLabels.js';
+
+const TIMED = TWIN_MOTION_LIMITS;
+const displayTime = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
+
+export function mountTwinEmbed(host) {
+  const canvas = host.querySelector('[data-twin-canvas]');
+  const status = host.querySelector('[data-twin-state]');
+  const model = createForkliftModel();
+  const motion = createTwinMotion(model, { maxDurationMs: TIMED.extendedDurationMs });
+  const front = model.getObjectByName('work-lamp-lens').material;
+  const rear = model.getObjectByName('rear-lens').material;
+  const seen = new Set();
+  const signed = new Map();
+  let vehicle;
+  let lastEvent = -Infinity;
+  let origin = 'Simulación';
+  let lastLabel = 'Detenido';
+  let renderer;
+
+  function paint(state) {
+    const label = state.pending && state.remainingMs > 0
+      ? lastLabel + ' · ' + displayTime.format(Math.ceil(state.remainingMs / 100) / 10) + ' s'
+      : state.state === 'vencido' ? 'Orden vencida' : lastLabel;
+    const message = origin + ' · ' + label;
+    if (status.textContent !== message) status.textContent = message;
+    front.emissive.setHex(state.lights ? 0xffdea8 : 0);
+    rear.emissive.setHex(state.lights ? 0xfc3434 : 0);
+    return state.pending;
+  }
+
+  function command(code, durationMs, evidence, confirmed = false) {
+    if (!renderer || document.hidden || !Object.hasOwn(TWIN_COMMANDS, code)) return;
+    if (isTwinDirection(code) && (!Number.isInteger(durationMs) || durationMs < TIMED.minDurationMs ||
+        durationMs > TIMED.extendedDurationMs)) return;
+    origin = evidence;
+    lastLabel = formatCommandName(TWIN_COMMANDS[code]);
+    paint(motion.dispatch(code, { durationMs, confirmed }));
+    renderer.invalidate();
+  }
+
+  function stop() {
+    signed.clear();
+    lastLabel = 'Detenido';
+    paint(motion.dispatch(0));
+    renderer?.invalidate();
+  }
+
+  function observe(event) {
+    if (document.hidden || !event || !Number.isInteger(event.id_vehiculo)) return;
+    if (event.tipo_evento === 'estado_actual') {
+      vehicle = event.id_vehiculo;
+      seen.clear();
+      lastEvent = -Infinity;
+      origin = 'Pose estimada';
+      stop();
+      return;
+    }
+    if (vehicle !== event.id_vehiculo || typeof event.id_evento !== 'string' || seen.has(event.id_evento) ||
+        !Object.hasOwn(TWIN_COMMANDS, event.codigo) || event.codigo === 64) return;
+    const time = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(event.timestamp) ? event.timestamp : event.timestamp + 'Z');
+    if (!Number.isFinite(time) || time < lastEvent || Math.abs(Date.now() - time) > 30000) return;
+    if (!['movimiento', 'ack_dispositivo'].includes(event.tipo_evento)) return;
+    seen.add(event.id_evento);
+    if (seen.size > 128) seen.delete(seen.values().next().value);
+    if (event.tipo_evento === 'ack_dispositivo') {
+      if (signed.get(event.id_movimiento) !== event.codigo) return;
+      signed.delete(event.id_movimiento);
+      command(event.codigo, Math.floor(event.duracion_ms - Math.max(0, Date.now() - time)), 'Pose estimada · ACK', true);
+      lastEvent = time;
+    } else if (event.codigo === 0) {
+      lastEvent = time;
+      stop();
+    } else if (event.fisico === true) {
+      signed.set(event.id_evento, event.codigo);
+      if (signed.size > 24) signed.delete(signed.keys().next().value);
+    } else {
+      lastEvent = time;
+      if (isTwinDirection(event.codigo) && !Number.isInteger(event.duracion_ms)) {
+        stop();
+        status.textContent = 'Orden registrada · duración sin informar';
+        return;
+      }
+      command(event.codigo, Math.floor(event.duracion_ms - Math.max(0, Date.now() - time)), 'Pose estimada · Registro lógico');
+    }
+  }
+
+  try {
+    renderer = createTwinRenderer(canvas, model, { gridSpan: .85, onFrame: time => paint(motion.advance(time)) });
+  } catch {
+    status.textContent = 'Visor sin WebGL 2. Los mandos siguen disponibles.';
+    return;
+  }
+  host.addEventListener('gemelo:simular', ({ detail }) => command(
+    detail.code, detail.durationMs ?? TIMED.maxDurationMs, 'Simulación'));
+  host.addEventListener('gemelo:evento', ({ detail }) => observe(detail));
+  host.addEventListener('gemelo:detener', stop);
+  host.querySelector('[data-twin-reset]').addEventListener('click', () => {
+    renderer.setView('orbit');
+    if (motion.resetPose()) renderer.invalidate();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+  window.addEventListener('pagehide', stop);
+  paint(motion.snapshot());
+}
+
+for (const host of document.querySelectorAll('[data-shared-twin]')) mountTwinEmbed(host);
