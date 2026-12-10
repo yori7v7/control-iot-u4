@@ -1,6 +1,6 @@
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 
-export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
+export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real = () => null }) {
   let current;
   let epoch = 0;
   let blocked = false;
@@ -17,22 +17,24 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
     return state;
   }
 
-  function stop({ reset = true, record = true, rearm = true } = {}) {
+  function stop({ reset = true, record = true, rearm = true, remote = true, forceRemote = false } = {}) {
     epoch += 1;
     program = false;
     heldMotion = false;
     if (rearm && current) current.heldDirection = null;
     const state = motion.dispatch(0);
     if (reset) current?.adapter?.reset?.();
-    if (record) onCommand(0, current?.mode);
+    const transport = real();
+    if (transport && remote) transport.stop({ force: forceRemote });
+    else if (!transport && record) onCommand(0, current?.mode);
     return publish(state);
   }
 
-  function release() {
+  function release({ remote = true } = {}) {
     const previous = current;
     current = undefined;
     if (previous) {
-      stop({ reset: false, record: motion.snapshot().pending });
+      stop({ reset: false, record: motion.snapshot().pending, remote });
       previous.scope.abort();
     }
   }
@@ -50,10 +52,17 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
       if (code === 0) {
         const state = motion.snapshot();
         const alreadyStopped = state.lastCode === 0 || state.lastCode === null || state.state === 'vencido';
-        if (rearm || state.pending || !alreadyStopped) stop({ reset: false, rearm });
+        if (real() || rearm || state.pending || !alreadyStopped) stop({ reset: false, rearm });
         return true;
       }
       if (blocked || program || (code === 128 && motion.snapshot().horn)) return false;
+      const transport = real();
+      if (transport) {
+        const duration = held ? TWIN_MOTION_LIMITS.maxDurationMs : durationMs;
+        if (!transport.send(code, duration)) return false;
+        if (held) source.heldDirection = code;
+        return true;
+      }
       const state = motion.dispatch(code, { durationMs: held ? TWIN_MOTION_LIMITS.maxDurationMs : durationMs });
       if (isTwinDirection(code) || code === 64) heldMotion = held;
       if (held) source.heldDirection = code;
@@ -78,7 +87,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {} }) {
   }
 
   function play(steps) {
-    if (blocked || program || !current) return false;
+    if (blocked || program || !current || real()) return false;
     stop({ record: motion.snapshot().pending });
     const state = motion.playProgram(steps);
     program = true;

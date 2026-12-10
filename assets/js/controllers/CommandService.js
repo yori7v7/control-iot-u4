@@ -3,6 +3,13 @@ const EVENT_WINDOW_MS = 5000;
 const MAX_CANDIDATES = 32;
 const REJECTED_BEFORE_MOVEMENT = new Set([401, 403, 404, 409, 422]);
 
+export function movementMatches(event, response) {
+  return event.id_vehiculo === response.id_vehiculo && event.id_comando === response.id_comando &&
+    event.comando === response.comando && event.codigo === response.codigo &&
+    event.timestamp === response.fecha_actualizacion && event.conectado === response.conectado &&
+    event.origen === response.origen;
+}
+
 export class CommandService {
   #api;
   #vehicleId;
@@ -183,11 +190,7 @@ export class CommandService {
 
   #match(ticket) {
     const response = ticket.response;
-    const matches = ticket.candidates.filter(event =>
-      event.id_vehiculo === response.id_vehiculo && event.id_comando === response.id_comando &&
-      event.comando === response.comando && event.codigo === response.codigo &&
-      event.timestamp === response.fecha_actualizacion && event.conectado === response.conectado &&
-      event.origen === response.origen);
+    const matches = ticket.candidates.filter(event => movementMatches(event, response));
     ticket.ambiguous = ticket.overflow || matches.length > 1;
     ticket.correlation = !ticket.ambiguous && matches.length === 1 ? matches[0] : null;
   }

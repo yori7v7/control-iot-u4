@@ -56,6 +56,7 @@ export class WebSocketClient {
   #retryBaseMs;
   #retryMaxMs;
   #handshakeTimeoutMs;
+  #expectedProtocol;
   #running = false;
   #retryTimer = null;
   #attempts = 0;
@@ -66,7 +67,7 @@ export class WebSocketClient {
   constructor({
     url = CONFIG.wsUrl, vehicleId = CONFIG.vehicleId, WebSocketImpl = globalThis.WebSocket,
     onState, onEvent, onInvalid = () => {}, getProtocols = null,
-    retryBaseMs = 1000, retryMaxMs = 30000, handshakeTimeoutMs = 7000,
+    retryBaseMs = 1000, retryMaxMs = 30000, handshakeTimeoutMs = 7000, expectedProtocol,
   }) {
     const parsed = new URL(url);
     const local = parsed.protocol === 'ws:' && parsed.hostname === '127.0.0.1' && parsed.port === '8043';
@@ -84,6 +85,7 @@ export class WebSocketClient {
     this.#retryBaseMs = retryBaseMs;
     this.#retryMaxMs = retryMaxMs;
     this.#handshakeTimeoutMs = handshakeTimeoutMs;
+    this.#expectedProtocol = expectedProtocol;
   }
 
   get state() {
@@ -135,7 +137,11 @@ export class WebSocketClient {
     };
     this.#connection = connection;
     socket.addEventListener('open', () => {
-      clearTimeout(connection.timer);
+      if (this.#expectedProtocol && socket.protocol !== this.#expectedProtocol) {
+        this.#lost(connection);
+        return;
+      }
+      if (!this.#expectedProtocol) clearTimeout(connection.timer);
       connection.openedAt = Date.now();
       this.#setState('connected');
     }, options);
@@ -183,6 +189,7 @@ export class WebSocketClient {
       this.#onInvalid('Se ignoró un evento WSS con formato inválido.');
       return;
     }
+    if (this.#expectedProtocol && event.tipo_evento === 'estado_actual') clearTimeout(this.#connection?.timer);
     if (event.id_evento !== undefined) {
       if (this.#recentIds.has(event.id_evento)) return;
       this.#recentIds.add(event.id_evento);

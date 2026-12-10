@@ -50,7 +50,7 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   await expect(page.getByRole('heading', { name: 'Monitoreo del gemelo' })).toBeVisible();
   expect(await canvas.evaluate(node => node === document.querySelector('#twin-monitor-host canvas'))).toBeTruthy();
   await expect(state(page)).toHaveText('Detenido');
-  await expect(page.locator('.twin-events')).toContainText('Avanzar a la izquierda');
+  await expect(page.locator('.twin-local-history .twin-events')).toContainText('Avanzar a la izquierda');
   await expect(modality(page)).toBeHidden();
   await page.getByRole('link', { name: 'Control', exact: true }).first().click();
   await expect(page.locator('#twin-control-host .twin-canvas canvas')).toBeVisible();

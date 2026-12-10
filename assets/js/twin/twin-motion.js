@@ -195,11 +195,15 @@ export function createTwinMotion(model, {
     return snapshot();
   }
 
-  function resetPose() {
+  function resetPose({ auxiliaries = false } = {}) {
     if (order || hornUntil > now) return false;
     model.position.copy(origin);
     model.rotation.y = heading;
     for (const { roll, initial } of wheels) roll.rotation.x = initial;
+    if (auxiliaries) {
+      lights = false;
+      fast = false;
+    }
     return true;
   }
 

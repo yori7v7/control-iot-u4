@@ -6,7 +6,7 @@ Portal web de **Administración, Control y Monitoreo** para el proyecto IoT del 
 
 ## Actividad 5.4 · CONTROL con gemelo digital
 
-Desde este worktree ejecuta `npm.cmd ci` y luego `npm.cmd start`. CONTROL abre en DEMO local con mandos manuales, gestos, giroscopio y voz. MONITOREO muestra la misma réplica y las órdenes locales. **Acceso** abre la plataforma para administrar o consultar una unidad autorizada. [CONTROL local](http://127.0.0.1:4173/control-iot-u4/) · [Visor de validación de A y B](http://127.0.0.1:4173/control-iot-u4/gemelo-local.html) · [Guía de la Fase C](assets/docs/5.4/integracion-control.md)
+Desde este worktree ejecuta `npm.cmd ci` y luego `npm.cmd start`. CONTROL abre en DEMO local con mandos manuales, gestos, giroscopio y voz. Con una sesión autorizada, REAL permite observar eventos WSS y armar el registro lógico cuando el servidor confirma despacho inhibido. CONTROL y MONITOREO comparten el gemelo. [CONTROL local](http://127.0.0.1:4173/control-iot-u4/) · [Visor de validación de A y B](http://127.0.0.1:4173/control-iot-u4/gemelo-local.html) · [Integración de modalidades](assets/docs/5.4/integracion-control.md) · [Fase D.2](assets/docs/5.4/sincronizacion-real.md)
 
 ## Acceso y uso
 

@@ -236,13 +236,19 @@
   </nav>
 
   <template id="twin-console-template">
-    <section class="twin-console" aria-label="Gemelo digital y operación local">
+    <section class="twin-console" aria-label="Gemelo digital">
       <header class="twin-console-head">
         <div>
           <h2 id="twin-title" tabindex="-1">Control del gemelo</h2>
-          <p>HJ2025-1D <span aria-hidden="true">·</span> RC-IOT-001</p>
+          <p>HJ2025-1D <span aria-hidden="true">·</span> <span data-twin-unit>RC-IOT-001</span></p>
         </div>
-        <p class="twin-mode"><strong>DEMO local</strong><span>REAL desarmado</span></p>
+        <div class="twin-mode">
+          <label for="twin-operation" class="visually-hidden">Modo del gemelo</label>
+          <select id="twin-operation" class="form-select form-select-sm">
+            <option value="demo">DEMO local</option><option value="real">REAL · registro lógico</option>
+          </select>
+          <span data-arm-status>REAL desarmado</span>
+        </div>
       </header>
       <div class="twin-console-grid">
         <section class="twin-canvas-card" aria-label="Vista tridimensional">
@@ -266,6 +272,15 @@
           </div>
         </section>
         <div class="twin-dock">
+          <section class="twin-real-status" aria-label="Sincronización REAL" hidden>
+            <button class="btn btn-outline-panel" type="button" data-arm-real disabled>Armar registro lógico</button>
+            <p data-real-status role="status"></p>
+            <dl>
+              <div><dt>Dispositivo</dt><dd data-real-device>Sin verificar</dd></div>
+              <div><dt>Groq</dt><dd data-real-groq>Sin verificar</dd></div>
+            </dl>
+          </section>
+          <p data-real-access class="twin-real-access" role="status" hidden>Inicia una sesión en <a href="#cuenta">Acceso</a> para usar REAL.</p>
           <section class="twin-inputs" aria-label="Modalidad y mandos">
             <div class="twin-input-head">
               <label for="twin-modality">Modalidad</label>
@@ -336,6 +351,7 @@
               <p data-voice-status role="status">La orden de voz requiere una confirmación.</p>
             </section>
             <div class="twin-program-tools">
+              <select class="form-select form-select-sm" data-real-demo aria-label="DEMO programada del servidor" hidden></select>
               <button class="btn btn-outline-panel" type="button" data-program>Ejecutar DEMO programada</button>
               <button class="btn btn-quiet" type="button" data-pose-reset>Centrar réplica</button>
             </div>
@@ -344,6 +360,13 @@
             <h3>Historial DEMO</h3>
             <p>Órdenes de esta simulación.</p>
             <ol class="twin-events"></ol>
+          </section>
+          <section class="twin-remote-history" aria-label="Registros de la unidad" hidden>
+            <h3>Eventos WSS</h3>
+            <ol class="twin-events" data-real-events></ol>
+            <h3>Historial RDS</h3>
+            <p data-real-stored></p>
+            <ol class="twin-events" data-real-history></ol>
           </section>
           <dl class="twin-metrics">
             <div><dt>Estado</dt><dd data-twin-state role="status">Detenido</dd></div>

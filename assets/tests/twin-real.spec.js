@@ -1,0 +1,111 @@
+import { expect, test } from '@playwright/test';
+
+const base = 'http://127.0.0.1:8043';
+const path = '/plataforma/vehiculos/4';
+const dispatch = { estado: 'inhibido', demo_original: false, demo_original_pendiente: false };
+const catalog = [{ id_comando: 42, codigo: 1, nombre: 'AVANZAR' },
+  { id_comando: 87, codigo: 0, nombre: 'DETENER' }]
+  .map(row => ({ ...row, id_vehiculo: 4, activo: true, descripcion: null }));
+
+test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasar a MONITOREO', async ({ page }) => {
+  const posts = [];
+  const sockets = [];
+  let tickets = 0;
+  let status = dispatch;
+  let stored = [];
+  const frame = (code, time = new Date().toISOString()) => ({
+    id_evento: 'test-' + code + time, tipo_evento: 'movimiento', id_vehiculo: 4,
+    id_comando: code === 1 ? 42 : 87, comando: code === 1 ? 'AVANZAR' : 'DETENER',
+    codigo: code, timestamp: time, conectado: false, origen: 'API',
+  });
+  const initial = { tipo_evento: 'estado_actual', id_vehiculo: 4, comando: null, codigo: null,
+    timestamp: null, estado: null };
+  await page.route(base + '/**', async route => {
+    const url = new URL(route.request().url());
+    const pathname = url.pathname;
+    const routes = {
+      '/': { status: 'ok', service: 'FastAPI', environment: 'development' },
+      '/health/database': { status: 'ok', database: 'available' },
+      '/voice/health': { status: 'ok', providers: { groq: { configurado: true, conectividad: 'respuesta_observada' } } },
+      '/plataforma/catalogo': { modelos: [], unidades: [] },
+      '/plataforma/sesion': { rol: 'usuario', token: 'doble', nombre: 'Comprador',
+        vence: new Date(Date.now() + 60000).toISOString() },
+      '/plataforma/vehiculos': [{ id_vehiculo: 4, nombre: 'Montacargas de prueba' }],
+      [path + '/despacho']: status, [path + '/comandos']: catalog,
+      [path + '/estado']: null, [path + '/historial']: stored, [path + '/demos']: [],
+    };
+    if (pathname === path + '/ticket') {
+      tickets += 1;
+      return route.fulfill({ status: 201, json: { ticket: 't'.repeat(42) + tickets } });
+    }
+    if (pathname === path + '/movimientos') {
+      expect(route.request().headers().authorization).toBe('Bearer doble');
+      const body = route.request().postDataJSON();
+      posts.push(body);
+      const event = frame(body.id_comando === 42 ? 1 : 0);
+      if (event.codigo !== 0) stored = [{ id_historial: 998, id_vehiculo: 4, codigo: 1, comando: 'AVANZAR',
+        fecha_hora: event.timestamp, origen: 'API' }];
+      else sockets.at(-1)?.send(JSON.stringify(event));
+      return route.fulfill({ json: { ...event, resultado: 'ok', fecha_actualizacion: event.timestamp } });
+    }
+    if (Object.hasOwn(routes, pathname)) {
+      if (routes[pathname] === null) return route.fulfill({ contentType: 'application/json', body: 'null' });
+      return route.fulfill({ json: routes[pathname] });
+    }
+    return route.abort();
+  });
+  // Playwright's WebSocket mock negotiates the first protocol requested by the client.
+  await page.routeWebSocket('ws://127.0.0.1:8043/plataforma/ws/vehiculos/4', ws => {
+    sockets.push(ws);
+    ws.send(JSON.stringify(initial));
+  });
+  await page.goto('/control-iot-u4/#cuenta');
+  await page.getByLabel('Correo', { exact: true }).fill('comprador@example.test');
+  await page.getByLabel('Contraseña', { exact: true }).fill('fixture');
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  const mode = page.getByLabel('Modo del gemelo', { exact: true });
+  const state = page.locator('[data-twin-state]');
+  const arm = page.getByRole('button', { name: 'Armar registro lógico' });
+  const canvas = await page.locator('.twin-canvas canvas').elementHandle();
+  expect(await mode.inputValue()).toBe('demo');
+  expect(tickets).toBe(0);
+  await mode.selectOption('real');
+  await expect(arm).toBeEnabled();
+  expect(posts).toEqual([]);
+  await expect(page.locator('[data-real-device]')).toContainText('Despacho inhibido');
+  await expect(page.locator('[data-real-groq]')).toHaveText('Respuesta observada');
+  await arm.click();
+  const forward = page.locator('[data-command="AVANZAR"]');
+  await forward.click();
+  await expect(page.locator('[data-real-status]')).toContainText('Esperando evento WSS');
+  await expect(state).toHaveText('Detenido');
+  const event = frame(1, stored[0].fecha_hora);
+  sockets[0].send(JSON.stringify(event));
+  sockets[0].send(JSON.stringify(event));
+  await expect(page.locator('[data-real-status]')).toContainText('Pose estimada');
+  await expect(state).toHaveText('Avanzar');
+  await page.locator('#stop').click();
+  await expect(state).toHaveText('Detenido');
+  await expect.poll(() => posts).toEqual([{ id_comando: 42 }, { id_comando: 87 }]);
+  await expect(page.locator('[data-twin-last]')).toHaveText('Detener');
+  sockets[0].close();
+  await expect(arm).toBeVisible();
+  await expect.poll(() => tickets).toBe(2);
+  await expect(arm).toBeEnabled();
+  await expect(state).toHaveText('Detenido');
+  await page.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: 'Monitoreo del gemelo' })).toBeVisible();
+  expect(await canvas.evaluate(node => node === document.querySelector('#twin-monitor-host canvas'))).toBe(true);
+  await expect(page.locator('[data-real-history]')).toContainText('Avanzar');
+  await expect(page.locator('[data-real-events] li', { hasText: 'Avanzar' })).toHaveCount(1);
+  await page.getByRole('link', { name: 'Control', exact: true }).first().click();
+  await arm.click();
+  status = { ...dispatch, estado: 'sin_dispositivo' };
+  await forward.click();
+  await expect(page.locator('[data-arm-status]')).toHaveText('REAL desarmado');
+  await expect(page.locator('[data-real-device]')).toHaveText('Sin dispositivo conectado');
+  expect(posts).toHaveLength(2);
+  await mode.selectOption('demo');
+  await expect(page.locator('#ws-indicator strong')).toHaveText('No requerido');
+  await expect(forward).toBeEnabled();
+});

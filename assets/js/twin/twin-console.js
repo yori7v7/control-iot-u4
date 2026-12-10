@@ -1,15 +1,19 @@
 import { JoystickController } from '../controllers/JoystickController.js';
 import { DashboardView } from '../ui/DashboardView.js';
 import { ConnectionIndicators } from '../ui/ConnectionIndicators.js';
+import { ApiClient } from '../services/ApiClient.js';
+import { ConnectionService } from '../services/ConnectionService.js';
+import { WebSocketClient } from '../services/WebSocketClient.js';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { mountGestures } from '../modalities/gestures.js';
 import { mountSensors } from '../modalities/sensors.js';
 import { mountVoice } from '../modalities/voice.js';
 import { createForkliftModel } from './twin-model.js';
-import { createTwinMotion, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
+import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 import { createTwinRenderer } from './twin-renderer.js';
 import { createTwinArbiter } from './twin-arbiter.js';
 import { createTwinHorn } from './twin-horn.js';
+import { createTwinSync } from './twin-sync.js';
 
 const controls = { gestures: mountGestures, sensors: mountSensors, voice: mountVoice };
 const commandCodes = Object.fromEntries(Object.entries(TWIN_COMMANDS).map(([code, key]) => [key, Number(code)]));
@@ -22,8 +26,12 @@ const stateLabels = {
 const practiceRun = [[1, 900], [0, 250], [4, 900], [0, 250], [0, 100]];
 const decimal = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const commandLabel = code => formatCommandName(TWIN_COMMANDS[code]);
+const deviceLabels = { inhibido: 'Despacho inhibido · conexión no informada',
+  sin_dispositivo: 'Sin dispositivo conectado', disponible_sin_ack: 'Conectado · sin ACK' };
+const eventLabels = { demo_inicio: 'DEMO iniciada', demo_fin: 'DEMO finalizada',
+  demo_cancelada: 'DEMO cancelada', demo_error: 'DEMO interrumpida' };
 
-export function mountTwinConsole({ signal, voiceToken }) {
+export function mountTwinConsole({ signal, voiceToken, platform = () => null }) {
   if (signal.aborted) return;
   const id = value => document.getElementById(value);
   const dashboard = new DashboardView(document);
@@ -48,12 +56,17 @@ export function mountTwinConsole({ signal, voiceToken }) {
   const localHistory = select('.twin-local-history');
   const history = select('.twin-events');
   const program = select('[data-program]');
+  const operation = select('#twin-operation');
+  const arm = select('[data-arm-real]');
+  const inputs = select('.twin-inputs');
+  const realDemos = select('[data-real-demo]');
+  const indicators = new ConnectionIndicators(document);
   const poseReset = select('[data-pose-reset]');
   const cameraView = select('[data-camera-view]');
   const fullscreen = select('[data-camera-full]');
   const model = createForkliftModel();
   const motion = createTwinMotion(model, {
-    maxDurationMs: TWIN_MOTION_LIMITS.extendedDurationMs, travelRadiusMeters: 0.7, maxHornMs: 1000,
+    maxDurationMs: 12000, travelRadiusMeters: 0.7, maxHornMs: 1000,
   });
   const front = model.getObjectByName('work-lamp-lens').material;
   const rear = model.getObjectByName('rear-lens').material;
@@ -65,6 +78,13 @@ export function mountTwinConsole({ signal, voiceToken }) {
   let frames = 0;
   let lamps = false;
   let lastCommand = '—';
+  let real;
+  let realHealth;
+  let realState;
+  let realRole;
+  let lastEvents;
+  let lastRows;
+  let realDemoKey;
 
   function text(element, content) {
     if (element.textContent !== content) element.textContent = content;
@@ -86,7 +106,8 @@ export function mountTwinConsole({ signal, voiceToken }) {
       if (state.horn) hornSound.play(state.hornRemainingMs);
       else hornSound.stop();
     }
-    program.disabled = !ready || monitoring || state.state === 'programa';
+    program.disabled = !ready || monitoring || state.state === 'programa' ||
+      (operation.value === 'real' && (!realState?.armed || realState.stopping || !realDemos.value));
     poseReset.disabled = !ready || state.pending;
     if (lamps !== state.lights) {
       lamps = state.lights;
@@ -104,6 +125,7 @@ export function mountTwinConsole({ signal, voiceToken }) {
 
   const arbiter = createTwinArbiter({
     motion,
+    real: () => real,
     onChange: render,
     onCommand(code, source) {
       lastCommand = code === null ? 'Recorrido de práctica' : commandLabel(code);
@@ -118,10 +140,20 @@ export function mountTwinConsole({ signal, voiceToken }) {
     },
   });
 
+  function manualAvailable(key) {
+    return ready && !arbiter.busy() && Object.hasOwn(commandCodes, key) &&
+      (operation.value === 'demo' || real?.canSend(commandCodes[key]));
+  }
+
+  function renderManual() {
+    dashboard.setControl({ armed: true, canCommand: manualAvailable, canStop: ready, catalogReady: ready,
+      catalogStatus: operation.value === 'demo' ? 'DEMO local' : 'REAL lógico · despacho inhibido' });
+  }
+
   function manualMode(source) {
-    const canSend = key => source.alive() && ready && !arbiter.busy() && Object.hasOwn(commandCodes, key);
+    const canSend = key => source.alive() && manualAvailable(key);
     dashboard.setCatalog([], key => canSend(key) && source.send(commandCodes[key]));
-    dashboard.setControl({ armed: true, canCommand: canSend, canStop: ready, catalogReady: ready, catalogStatus: 'DEMO local' });
+    renderManual();
     const joystick = new JoystickController({
       element: id('joystick'), knob: id('joystick-knob'), canCommand: canSend,
       onDirection: key => source.holdDirection(commandCodes[key]), onRelease: () => source.send(0),
@@ -135,11 +167,139 @@ export function mountTwinConsole({ signal, voiceToken }) {
     const mode = input.value;
     for (const panel of panels) panel.hidden = panel.dataset.twinPanel !== mode;
     section.dataset.modality = mode;
-    if (!ready || activeView !== 'control') return;
+    if (!ready || activeView !== 'control' || document.hidden ||
+        (operation.value === 'real' && !real?.armed())) return;
     const panel = panels.find(item => item.dataset.twinPanel === mode);
     arbiter.select(mode, source => mode === 'manual' ? manualMode(source)
       : controls[mode](panel, source, wake, { voiceToken }));
     stop.disabled = false;
+  }
+
+  function showOperation() {
+    const remote = operation.value === 'real';
+    const monitoring = activeView === 'monitoreo';
+    text(select('[data-arm-status]'), remote && realState?.armed ? 'REAL armado · lógico' : 'REAL desarmado');
+    select('.twin-real-status').hidden = !remote || !realState;
+    select('[data-real-access]').hidden = !remote || Boolean(realState);
+    select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
+    localHistory.hidden = remote || !monitoring;
+    inputs.hidden = monitoring || (remote && !realState?.armed);
+    realDemos.hidden = !remote || !realState?.demos.length;
+    program.hidden = remote && !realState?.demos.length;
+    select('[data-propose]').hidden = remote;
+    select('[data-transcript]').readOnly = remote;
+    arm.hidden = monitoring;
+    arm.disabled = !ready || (!realState?.armed && !real?.canArm());
+    text(arm, realState?.armed ? 'Desarmar REAL' : 'Armar registro lógico');
+    text(select('[data-full-stop]'), remote ? 'Detener gemelo' : 'Detener simulación');
+    text(readouts.state.previousElementSibling, remote ? 'Pose estimada' : 'Estado');
+  }
+
+  function rows(target, records) {
+    target.replaceChildren(...records.map(({ label, detail }) => {
+      const item = document.createElement('li');
+      const name = document.createElement('strong');
+      const when = document.createElement('span');
+      name.textContent = label;
+      when.textContent = detail;
+      item.append(name, when);
+      return item;
+    }));
+  }
+
+  function renderReal(state) {
+    const wasArmed = realState?.armed;
+    realState = state;
+    indicators.set('ws', state.ws === 'connected' && !state.ready ? 'checking' : state.ws);
+    text(select('[data-real-status]'), state.phase);
+    text(select('[data-real-device]'), deviceLabels[state.dispatch?.estado] || 'Sin verificar');
+    text(select('[data-real-groq]'), !state.groq ? 'Sin verificar' : !state.groq.configurado ? 'Sin configurar'
+      : state.groq.conectividad === 'respuesta_observada' ? 'Respuesta observada' : 'Conectividad sin verificar');
+    text(select('[data-real-stored]'), realRole === 'invitado' ? 'El backend reserva el historial a compradores.'
+      : state.stored?.comando ? 'Último estado registrado: ' + formatCommandName(state.stored.comando) : 'Sin estado registrado.');
+    if (state.events !== lastEvents) {
+      lastEvents = state.events;
+      rows(select('[data-real-events]'), state.events.map(event => ({
+        label: eventLabels[event.tipo_evento] || formatCommandName(event.comando),
+        detail: 'WSS · ' + event.timestamp,
+      })));
+    }
+    if (state.history !== lastRows) {
+      lastRows = state.history;
+      rows(select('[data-real-history]'), state.history.map(row => ({
+        label: formatCommandName(row.comando), detail: row.origen + ' · ' + (row.fecha_hora || 'Sin fecha'),
+      })));
+    }
+    const key = JSON.stringify(state.demos.map(item => [item.id_demo, item.nombre]));
+    if (key !== realDemoKey) {
+      realDemoKey = key;
+      const previous = realDemos.value;
+      realDemos.replaceChildren(...state.demos.map(item => new Option(item.nombre, item.id_demo)));
+      if (Array.from(realDemos.options).some(item => item.value === previous)) realDemos.value = previous;
+    }
+    showOperation();
+    if (wasArmed && !state.armed) arbiter.release({ remote: false });
+    if (state.armed && !wasArmed) selectMode();
+    if (state.armed && input.value === 'manual') renderManual();
+    render(motion.snapshot());
+  }
+
+  function closeReal() {
+    const transport = real;
+    real = undefined;
+    realHealth?.stop();
+    realHealth = undefined;
+    transport?.close();
+    realState = undefined;
+  }
+
+  function changeOperation() {
+    arbiter.release({ remote: false });
+    closeReal();
+    motion.dispatch(0);
+    motion.resetPose({ auxiliaries: true });
+    lastCommand = '—';
+    const session = operation.value === 'real' && platform();
+    text(select('[data-twin-unit]'), session ? 'Unidad ' + session.vehicleId : 'RC-IOT-001');
+    showOperation();
+    if (!session) {
+      for (const channel of ['api', 'ws', 'rds']) indicators.set(channel, 'not-required');
+      selectMode();
+      render(motion.snapshot());
+      return;
+    }
+    realRole = session.role;
+    const api = new ApiClient({ baseUrl: session.baseUrl, vehicleId: session.vehicleId,
+      session: session.token, operatorApiKey: '', onUnauthorized: session.onUnauthorized });
+    const socketUrl = new URL('/plataforma/ws/vehiculos/' + session.vehicleId, session.baseUrl);
+    socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+    real = createTwinSync({
+      vehicleId: session.vehicleId, api, sessionValid: session.sessionValid,
+      localClock: socketUrl.protocol === 'ws:',
+      connect: ({ signal: socketSignal, ...callbacks }) => new WebSocketClient({
+        ...callbacks, url: socketUrl.href, vehicleId: session.vehicleId, expectedProtocol: 'iot43',
+        getProtocols: async () => {
+          const { ticket } = await session.request('/vehiculos/' + session.vehicleId + '/ticket',
+            { method: 'POST', signal: socketSignal });
+          return ['iot43', ticket];
+        },
+      }),
+      onChange: renderReal,
+      onStop: () => render(motion.dispatch(0)),
+      onPose(code, opts, event) {
+        if (!ready || document.hidden) return;
+        lastCommand = commandLabel(code);
+        const shortStep = event.tipo_evento === 'demo_movimiento' && opts.durationMs > 0 &&
+          opts.durationMs < TWIN_MOTION_LIMITS.minDurationMs && isTwinDirection(code);
+        render(shortStep ? motion.playProgram([[code, opts.durationMs]]) : motion.dispatch(code, opts));
+      },
+    });
+    realHealth = new ConnectionService({ api,
+      onApiState: value => indicators.set('api', value),
+      onDatabaseState: value => indicators.set('rds', value),
+    });
+    void realHealth.start();
+    showOperation();
   }
 
   function changeView(focus = false) {
@@ -154,14 +314,16 @@ export function mountTwinConsole({ signal, voiceToken }) {
     host.append(section);
     id('monitor-view').setAttribute('aria-labelledby', monitoring ? 'twin-title' : 'monitor-title');
     document.body.dataset.view = next;
-    select('.twin-inputs').hidden = monitoring;
-    localHistory.hidden = !monitoring;
+    showOperation();
     text(select('#twin-title'), monitoring ? 'Monitoreo del gemelo' : 'Control del gemelo');
     for (const link of document.querySelectorAll('a[data-view]')) {
       if (link.dataset.view === next) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    if (monitoring) arbiter.release();
+    if (monitoring) {
+      arbiter.release();
+      if (real?.armed()) real.stop({ disarm: true, reason: 'MONITOREO en observación.' });
+    }
     else selectMode();
     render(motion.snapshot());
     if (focus) select('#twin-title').focus({ preventScroll: true });
@@ -173,7 +335,6 @@ export function mountTwinConsole({ signal, voiceToken }) {
   id('refresh').hidden = true;
   id('vehicle-name').textContent = 'Montacargas · HJ2025-1D';
   id('vehicle-detail-name').textContent = 'Montacargas · HJ2025-1D';
-  const indicators = new ConnectionIndicators(document);
   for (const channel of ['api', 'ws', 'rds']) indicators.set(channel, 'not-required');
   changeView();
 
@@ -183,6 +344,7 @@ export function mountTwinConsole({ signal, voiceToken }) {
       onContextChange(available) {
         ready = available;
         arbiter.setBlocked(!available);
+        if (!available && real) suspend();
         canvasStatus.hidden = available;
         text(canvasStatus, 'Contexto gráfico interrumpido.');
         if (available) {
@@ -217,19 +379,48 @@ export function mountTwinConsole({ signal, voiceToken }) {
   window.addEventListener('hashchange', () => {
     if (['', '#control', '#monitoreo'].includes(location.hash)) changeView(true);
   }, options);
-  window.addEventListener('pagehide', () => arbiter.release(), options);
+  function suspend() {
+    arbiter.release();
+    if (real) real.stop({ disarm: true, reason: 'Control suspendido. Vuelve a armar REAL.' });
+  }
+
+  window.addEventListener('pagehide', suspend, options);
+  window.addEventListener('offline', () => {
+    if (!real) return;
+    suspend();
+    void realHealth?.refresh();
+  }, options);
   window.addEventListener('pageshow', event => { if (event.persisted) selectMode(); }, options);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) arbiter.release();
+    if (document.hidden) suspend();
     else selectMode();
   }, options);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.repeat && ready && !event.defaultPrevented) arbiter.stop();
+    if (event.key === 'Escape' && !event.repeat && ready && !event.defaultPrevented) arbiter.stop({ forceRemote: true });
   }, options);
-  stop.addEventListener('click', () => arbiter.stop(), options);
-  select('[data-full-stop]').addEventListener('click', () => arbiter.stop(), options);
+  stop.addEventListener('click', () => arbiter.stop({ forceRemote: true }), options);
+  select('[data-full-stop]').addEventListener('click', () => arbiter.stop({ forceRemote: true }), options);
   input.addEventListener('change', selectMode, options);
-  program.addEventListener('click', () => arbiter.play(practiceRun), options);
+  operation.addEventListener('change', async () => {
+    if (operation.value === 'demo' && real) {
+      operation.value = 'real';
+      operation.disabled = true;
+      await real.leave();
+      if (signal.aborted) return;
+      operation.value = 'demo';
+      operation.disabled = false;
+    }
+    changeOperation();
+  }, options);
+  arm.addEventListener('click', () => {
+    if (real?.armed()) real.stop({ disarm: true, reason: 'REAL desarmado.' });
+    else real?.arm();
+  }, options);
+  realDemos.addEventListener('change', () => render(motion.snapshot()), options);
+  program.addEventListener('click', () => {
+    if (real) real.play(Number(realDemos.value));
+    else if (operation.value === 'demo') arbiter.play(practiceRun);
+  }, options);
   poseReset.addEventListener('click', () => { if (motion.resetPose()) wake(); }, options);
   cameraView.addEventListener('change', () => renderer?.setView(cameraView.value), options);
   select('[data-camera-reset]').addEventListener('click', () => {
@@ -251,7 +442,8 @@ export function mountTwinConsole({ signal, voiceToken }) {
     }, options);
   }
   signal.addEventListener('abort', () => {
-    arbiter.release();
+    arbiter.release({ remote: false });
+    closeReal();
     renderer?.dispose();
     const geometries = new Set();
     const materials = new Set();

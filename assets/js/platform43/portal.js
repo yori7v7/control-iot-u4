@@ -238,7 +238,16 @@ export function portal(mount, { mountTwin, platformFixture = false } = {}) {
       report();
       const scope = new AbortController();
       active = { twin: true, scope };
-      void mountTwin({ signal: scope.signal, voiceToken: () =>
+      void mountTwin({ signal: scope.signal, platform: () => {
+        const current = identity;
+        if (!current || !vehicle) return null;
+        return { baseUrl, vehicleId: vehicle, token: current.token, role: current.rol,
+          sessionValid: () => identity === current && Date.parse(current.vence) > Date.now(),
+          onUnauthorized: () => {
+            if (identity === current) invalidate('La sesión caducó o fue revocada.');
+          },
+          request: api };
+      }, voiceToken: () =>
         identity?.rol === 'usuario' && units.some(unit => unit.id_vehiculo === 1) ? identity.token : '' }).catch(() => {
         if (!scope.signal.aborted) report('No se pudo cargar el escritorio DEMO. Recarga la página.', true);
       });

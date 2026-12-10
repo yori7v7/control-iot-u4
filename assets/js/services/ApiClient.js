@@ -145,8 +145,8 @@ export class ApiClient {
     }
   }
 
-  getCommands() {
-    return this.#request(`${this.#vehiclePath}/comandos`, { validate: Array.isArray });
+  getCommands({ signal } = {}) {
+    return this.#request(`${this.#vehiclePath}/comandos`, { signal, validate: Array.isArray });
   }
 
   getDispatch({ signal } = {}) {
@@ -157,8 +157,16 @@ export class ApiClient {
     });
   }
 
-  getDemos() {
-    return this.#request(`${this.#vehiclePath}/demos`, { validate: Array.isArray });
+  getDemos({ signal } = {}) {
+    return this.#request(`${this.#vehiclePath}/demos`, { signal, validate: Array.isArray });
+  }
+
+  getVoiceHealth({ signal } = {}) {
+    return this.#request('/voice/health', {
+      signal, timeoutMs: this.#healthTimeoutMs,
+      validate: data => data?.status === 'ok' && typeof data.providers?.groq?.configurado === 'boolean' &&
+        typeof data.providers.groq.conectividad === 'string',
+    });
   }
 
   async getDemoMovements(id, { signal } = {}) {
