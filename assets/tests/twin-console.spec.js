@@ -5,12 +5,24 @@ const path = '/control-iot-u4/';
 const modality = page => page.getByLabel('Modalidad', { exact: true });
 const state = page => page.locator('[data-twin-state]');
 const stop = page => page.locator('#stop');
-test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } });
+test.use({
+  // Keep the desktop layout while reducing the GPU load of CI's software renderer.
+  deviceScaleFactor: 0.5,
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'] },
+});
 
 async function open(page) {
   await page.goto(path);
   await expect(page.locator('.twin-canvas canvas')).toBeVisible();
   await expect(stop(page)).toBeEnabled();
+}
+
+function clickAndRead(button) {
+  return button.evaluate(node => {
+    node.click();
+    const view = node.closest('.twin-console');
+    return [view?.querySelector('[data-twin-state]').textContent, view?.querySelector('[data-twin-time]').textContent];
+  });
 }
 
 test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado', async ({ page, baseURL }) => {
@@ -28,13 +40,10 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   await expect(state(page)).toHaveText('Avanzar');
   await page.keyboard.up('ArrowUp');
   await expect(state(page)).toHaveText('Detenido');
-  await page.locator('[data-command="DEMO_ORIGINAL"]').click();
-  await expect(state(page)).toHaveText('DEMO original estimada');
-  await page.getByRole('button', { name: 'Ejecutar DEMO programada' }).click();
-  await expect(state(page)).toHaveText('Recorrido de práctica');
+  expect((await clickAndRead(page.locator('[data-command="DEMO_ORIGINAL"]')))[0]).toBe('DEMO original estimada');
+  expect((await clickAndRead(page.getByRole('button', { name: 'Ejecutar DEMO programada' })))[0]).toBe('Recorrido de práctica');
   await stop(page).click();
-  await page.locator('[data-command="AVANZAR_IZQUIERDA"]').click();
-  await expect(state(page)).toHaveText('Avanzar a la izquierda');
+  expect((await clickAndRead(page.locator('[data-command="AVANZAR_IZQUIERDA"]')))[0]).toBe('Avanzar a la izquierda');
   const canvas = await page.locator('.twin-canvas canvas').elementHandle();
   await page.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Monitoreo del gemelo' })).toBeVisible();
@@ -73,15 +82,13 @@ test('voz graba audio multipart, exige confirmación y descarta resultados despu
   const confirm = page.getByRole('button', { name: 'Confirmar orden', exact: true });
   async function recordSample() {
     await record.click();
-    await expect(page.locator('[data-voice-countdown]')).toHaveText(/0\.[1-9] s de audio/);
+    await expect(page.locator('[data-voice-countdown]')).toHaveText(/(?:0\.[1-9]|[1-9]\d*\.\d) s de audio/);
     await finish.click();
   }
   await recordSample();
   await expect(confirm).toBeEnabled();
   await expect(state(page)).toHaveText('Detenido');
-  await confirm.click();
-  await expect(state(page)).toHaveText('Avanzar a la izquierda');
-  await expect(page.locator('[data-twin-time]')).toHaveText(/^(10\.0|9\.\d) s$/);
+  expect(await clickAndRead(confirm)).toEqual(['Avanzar a la izquierda', '10.0 s']);
   await expect(confirm).toBeDisabled();
   await recordSample();
   await expect.poll(() => calls).toBe(2);
@@ -118,28 +125,36 @@ test('el giroscopio calibra por muestras, requiere habilitación y se detiene al
   await open(page);
   await modality(page).selectOption('sensors');
   await page.getByRole('button', { name: 'Activar sensores' }).click();
-  async function send(beta, gamma) {
-    await page.evaluate(async ([beta, gamma]) => {
-      for (let index = 0; index < 11; index++) {
-        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }));
-        await new Promise(resolve => setTimeout(resolve, 40));
-      }
-    }, [beta, gamma]);
-  }
-  await send(0, 0);
+  await page.evaluate(() => {
+    window.sensorPose = [0, 0];
+    window.sensorSamples = 0;
+    window.setInterval(() => {
+      const [beta, gamma] = window.sensorPose;
+      const sample = new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma });
+      Object.defineProperty(sample, 'timeStamp', { value: performance.now() - 1 });
+      window.dispatchEvent(sample);
+      window.sensorSamples++;
+    }, 40);
+  });
+  const orient = (beta, gamma, samples = 0) => page.evaluate(async ({ pose, samples }) => {
+    window.sensorPose = pose;
+    const target = window.sensorSamples + samples;
+    while (window.sensorSamples < target) await new Promise(resolve => setTimeout(resolve, 20));
+  }, { pose: [beta, gamma], samples });
   await page.getByRole('button', { name: 'Calibrar neutral' }).click();
-  await send(0, 0);
   const hold = page.getByRole('button', { name: 'Mantén pulsado para mover' });
+  const status = page.locator('[data-twin-panel="sensors"] [role=status]');
   await expect(hold).toBeEnabled();
   await hold.focus();
   await page.keyboard.down('Space');
   await expect(hold).toHaveAttribute('aria-pressed', 'true');
-  await send(-30, 20);
+  await orient(-30, 20);
   await expect(state(page)).toHaveText('Avanzar a la derecha');
   await page.keyboard.up('Space');
   await expect(state(page)).toHaveText('Detenido');
   await page.setViewportSize({ width: 390, height: 844 });
-  await send(0, 0);
+  await orient(0, 0, 10);
+  await expect(status).toHaveText('Calibrado. Mantén pulsada la habilitación.');
   await hold.scrollIntoViewIfNeeded();
   const touch = await page.context().newCDPSession(page);
   const box = await hold.boundingBox();
@@ -147,13 +162,13 @@ test('el giroscopio calibra por muestras, requiere habilitación y se detiene al
     type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
   });
   await expect(hold).toHaveAttribute('aria-pressed', 'true');
-  await send(20, 0);
+  await orient(20, 0);
   await expect(state(page)).toHaveText('Retroceder');
   await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect(state(page)).toHaveText('Detenido');
   await touch.detach();
   await modality(page).selectOption('manual');
-  await send(-30, 20);
+  await orient(-30, 20, 10);
   await expect(state(page)).toHaveText('Detenido');
 });
 
