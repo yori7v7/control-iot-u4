@@ -15,11 +15,11 @@ test('invitado conecta Chrome, FastAPI y MySQL aislado con despacho inhibido', a
   await page.getByRole('button', { name: 'Solicitar demostración' }).first().click();
   await expect(page.getByRole('heading', { name: 'Control del gemelo' })).toBeVisible();
   await expect(page.locator('#ws-indicator strong')).toHaveText('No requerido');
-  await page.getByLabel('Modo del gemelo', { exact: true }).selectOption('real');
+  await page.getByLabel('Modo del gemelo', { exact: true }).selectOption('logical');
   await expect(page.locator('[data-real-device]')).toContainText('Despacho inhibido');
   await expect(page.locator('#ws-indicator strong')).toHaveText('En línea');
-  await page.getByRole('button', { name: 'Armar registro lógico' }).click();
-  await expect(page.locator('[data-arm-status]')).toHaveText('REAL armado · lógico');
+  await page.getByRole('button', { name: 'Iniciar registro' }).click();
+  await expect(page.locator('[data-arm-status]')).toHaveText('Registro activo');
   await page.locator('#joystick').focus();
   await page.keyboard.down('ArrowUp');
   await expect(page.locator('[data-real-status]')).toContainText('Pose estimada');
@@ -28,7 +28,7 @@ test('invitado conecta Chrome, FastAPI y MySQL aislado con despacho inhibido', a
   await page.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
   await expect(page.locator('[data-real-events]')).toContainText('Avanzar');
   await expect(page.locator('[data-real-stored]')).toContainText('compradores');
-  await expect(page.locator('[data-arm-status]')).toHaveText('REAL desarmado');
+  await expect(page.locator('[data-arm-status]')).toHaveText('Solo observación');
   await page.getByRole('link', { name: 'Cuenta', exact: true }).click();
   await page.getByRole('button', { name: 'Consultar registros de la unidad' }).click();
   await expect(page.locator('#ws-indicator strong')).toHaveText('En línea');

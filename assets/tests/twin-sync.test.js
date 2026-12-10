@@ -11,7 +11,8 @@ const inhibited = { estado: 'inhibido', demo_original: false, demo_original_pend
 const epoch = Date.parse('2026-12-10T12:00:00Z');
 const date = offset => new Date(epoch + offset).toISOString();
 
-function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 128], physicalBuyer = false } = {}) {
+function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 128],
+  physicalBuyer = false, controlMode } = {}) {
   let state;
   let callbacks;
   let valid = true;
@@ -40,7 +41,7 @@ function fixture(t, { dispatch = inhibited, commands = [0, 1, 2, 5, 16, 32, 64, 
     startDemo: async id => { writes.push({ demo: id }); },
   };
   const sync = createTwinSync({
-    vehicleId: vehicle, api, sessionValid: () => valid, physicalBuyer,
+    vehicleId: vehicle, api, sessionValid: () => valid, physicalBuyer, controlMode,
     connect: options => { callbacks = options; return { start() {}, stop() {} }; },
     onChange: value => { state = value; }, onPose: (...args) => poses.push(args), onStop: () => { stops += 1; },
     now: () => epoch, elapsed: () => elapsed,
@@ -78,6 +79,19 @@ test('requiere sesión, instantánea WSS, catálogo efectivo y armado para escri
   assert.equal(f.sync.send(1), false);
   assert.equal(f.writes.length, 0);
   assert.equal(f.poses.length, 0);
+});
+
+test('el modo elegido no cambia de registro lógico a control físico ni al revés', async t => {
+  const physicalStatus = { ...inhibited, estado: 'disponible_con_ack',
+    protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true };
+  const logical = fixture(t, { dispatch: physicalStatus, physicalBuyer: true, controlMode: 'logical' });
+  const physical = fixture(t, { physicalBuyer: true, controlMode: 'physical' });
+  await logical.open();
+  await physical.open();
+  assert.equal(logical.sync.arm(), false);
+  assert.equal(physical.sync.arm(), false);
+  assert.deepEqual(logical.leases, []);
+  assert.deepEqual(physical.leases, []);
 });
 
 test('HTTP registra sin mover y el evento compatible WSS admite ambos órdenes de llegada', async t => {

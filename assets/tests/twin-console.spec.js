@@ -34,7 +34,7 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   });
   page.on('websocket', socket => traffic.push(socket.url()));
   await open(page);
-  await expect(page.getByText('REAL desarmado', { exact: true })).toBeVisible();
+  await expect(page.getByText('Solo en pantalla', { exact: true })).toBeVisible();
   await expect(page.locator('#api-indicator strong')).toHaveText('No requerido');
   await expect(page.locator('[data-command="AVANZAR"]')).toBeInViewport();
   await page.locator('#joystick').focus();
@@ -43,7 +43,7 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   await page.keyboard.up('ArrowUp');
   await expect(state(page)).toHaveText('Detenido');
   expect((await clickAndRead(page.locator('[data-command="DEMO_ORIGINAL"]')))[0]).toBe('DEMO original estimada');
-  expect((await clickAndRead(page.getByRole('button', { name: 'Ejecutar DEMO programada' })))[0]).toBe('Recorrido de práctica');
+  expect((await clickAndRead(page.getByRole('button', { name: 'Simular recorrido' })))[0]).toBe('Recorrido de práctica');
   await stop(page).click();
   expect((await clickAndRead(page.locator('[data-command="AVANZAR_IZQUIERDA"]')))[0]).toBe('Avanzar a la izquierda');
   const canvas = await page.locator('.twin-canvas canvas').elementHandle();

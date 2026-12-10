@@ -66,4 +66,6 @@ if ($LASTEXITCODE -ne 0) { throw 'La carga fallo.' }
 
 Con el 74HC595 alimentado desde su conexión habitual y el transmisor y el montacargas apagados, verifica Q0–Q7 en cero y registra el arranque serie y `STOP firmado`. En la beta, la unidad 1 debe mostrar **ACK firmado · despacho inhibido**. En este punto solicita autorización para abrir el despacho supervisado. Antes de energizar el transmisor o el vehículo, con las salidas accesibles mantén el circuito en banco para observar dirección, STOP y corte de red. Registra el arranque y las salidas en cero con el medio de medición disponible. La prueba de trayectoria se hace en un área despejada con el corte de alimentación al alcance del operador.
 
+Sigue el [procedimiento de banco de la unidad 1](banco.md) para comprobar las salidas y devolver el despacho a su estado inhibido.
+
 Al abrir dos ventanas usa el comprador y la misma unidad **RC-IOT-001 / ID 1**. Arma solo CONTROL. Deja MONITOREO abierto para comprobar la misma orden, despacho y ACK. La pérdida de red o el cambio de sesión requieren volver a armar. La prueba física y la verificación de cancelación de Q6 son evidencias de banco separadas de las compilaciones o los acuses.

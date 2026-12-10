@@ -65,11 +65,11 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
   const mode = page.getByLabel('Modo del gemelo', { exact: true });
   const state = page.locator('[data-twin-state]');
-  const arm = page.getByRole('button', { name: 'Armar registro lógico' });
+  const arm = page.getByRole('button', { name: 'Iniciar registro' });
   const canvas = await page.locator('.twin-canvas canvas').elementHandle();
   expect(await mode.inputValue()).toBe('demo');
   expect(tickets).toBe(0);
-  await mode.selectOption('real');
+  await mode.selectOption('logical');
   await expect(arm).toBeEnabled();
   expect(posts).toEqual([]);
   await expect(page.locator('[data-real-device]')).toContainText('Despacho inhibido');
@@ -104,7 +104,7 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await arm.click();
   status = { ...dispatch, estado: 'sin_dispositivo' };
   await forward.click();
-  await expect(page.locator('[data-arm-status]')).toHaveText('REAL desarmado');
+  await expect(page.locator('[data-arm-status]')).toHaveText('Registro detenido');
   await expect(page.locator('[data-real-device]')).toHaveText('Sin dispositivo conectado');
   expect(posts).toHaveLength(2);
   await mode.selectOption('demo');
@@ -133,7 +133,11 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
           nombre: 'Comprador', vence: new Date(Date.now() + 60000).toISOString() },
         '/plataforma/vehiculos': [{ id_vehiculo: 1, nombre: 'RC-IOT-001' }],
         [unit + '/despacho']: { ...dispatch, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true },
-        [unit + '/comandos']: commandCatalog, [unit + '/historial']: [], [unit + '/demos']: [],
+        [unit + '/comandos']: commandCatalog, [unit + '/historial']: [],
+        [unit + '/demos']: [
+          { id_demo: 1, id_vehiculo: 1, nombre: 'DEMO RC - Prueba 4.3', activo: true, descripcion: null },
+          { id_demo: 2, id_vehiculo: 1, nombre: 'Otro recorrido', activo: true, descripcion: null },
+        ],
       };
       if (pathname === unit + '/estado') return route.fulfill({ contentType: 'application/json', body: 'null' });
       if (pathname === unit + '/ticket') return route.fulfill({ status: 201, json: { ticket: 'v'.repeat(43) } });
@@ -164,7 +168,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await tab.getByLabel('Correo', { exact: true }).fill('comprador@example.test');
     await tab.getByLabel('Contraseña', { exact: true }).fill('fixture');
     await tab.getByRole('button', { name: 'Iniciar sesión' }).click();
-    await tab.getByLabel('Modo del gemelo', { exact: true }).selectOption('real');
+    await tab.getByLabel('Modo del gemelo', { exact: true }).selectOption('logical');
     await expect(tab.locator('#ws-indicator strong')).toHaveText('En línea');
     if (observing) await tab.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
   }
@@ -172,8 +176,18 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     test.setTimeout(40000);
     await open(monitor, true);
     await open(page, false);
-    await page.getByRole('button', { name: 'Armar control físico' }).click();
-    await expect(page.locator('[data-arm-status]')).toHaveText('REAL armado · físico');
+    await expect(page.getByRole('button', { name: 'Iniciar registro' })).toBeDisabled();
+    await page.getByLabel('Modo del gemelo', { exact: true }).selectOption('physical');
+    await page.getByRole('button', { name: 'Habilitar control físico' }).click();
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    await expect(page.getByText('RC-IOT-001 · Unidad 1')).toBeVisible();
+    const route = page.getByLabel('Recorrido guardado', { exact: true });
+    await expect(route).toContainText('DEMO RC - Prueba 4.3');
+    await expect(route).toContainText('Otro recorrido');
+    await expect(page.getByRole('button', { name: 'Ejecutar recorrido en el vehículo' })).toBeDisabled();
+    await route.selectOption('1');
+    await expect(page.getByRole('button', { name: 'Ejecutar recorrido en el vehículo' })).toBeEnabled();
+    expect(posts).toHaveLength(0);
     await page.locator('#joystick').focus();
     await page.keyboard.down('ArrowUp');
     await expect.poll(() => posts.length).toBe(1);
@@ -186,7 +200,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     for (const socket of sockets) socket.send(JSON.stringify(proof));
     await expect(page.locator('[data-twin-last]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-twin-last]')).toHaveText('Avanzar');
-    await expect(monitor.locator('[data-arm-status]')).toHaveText('REAL desarmado');
+    await expect(monitor.locator('[data-arm-status]')).toHaveText('Solo observación');
     await page.keyboard.up('ArrowUp');
     await expect.poll(() => posts.length).toBe(2);
     expect(posts[1].id_comando).toBe(87);

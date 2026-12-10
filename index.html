@@ -245,9 +245,11 @@
         <div class="twin-mode">
           <label for="twin-operation" class="visually-hidden">Modo del gemelo</label>
           <select id="twin-operation" class="form-select form-select-sm">
-            <option value="demo">DEMO local</option><option value="real">REAL · unidad autorizada</option>
+            <option value="demo">Simulación</option>
+            <option value="logical">Registro lógico</option>
+            <option value="physical">Control físico</option>
           </select>
-          <span data-arm-status>REAL desarmado</span>
+          <span data-arm-status>Solo en pantalla</span>
         </div>
       </header>
       <div class="twin-console-grid">
@@ -272,15 +274,15 @@
           </div>
         </section>
         <div class="twin-dock">
-          <section class="twin-real-status" aria-label="Sincronización REAL" hidden>
-            <button class="btn btn-outline-panel" type="button" data-arm-real disabled>Armar registro lógico</button>
+          <section class="twin-real-status" aria-label="Estado de la unidad" hidden>
+            <button class="btn btn-outline-panel" type="button" data-arm-real disabled>Iniciar registro</button>
             <p data-real-status role="status"></p>
             <dl>
               <div><dt>Dispositivo</dt><dd data-real-device>Sin verificar</dd></div>
               <div><dt>Groq</dt><dd data-real-groq>Sin verificar</dd></div>
             </dl>
           </section>
-          <p data-real-access class="twin-real-access" role="status" hidden>Inicia una sesión en <a href="#cuenta">Acceso</a> para usar REAL.</p>
+          <p data-real-access class="twin-real-access" role="status" hidden>Inicia sesión en <a href="#cuenta">Acceso</a> y selecciona una unidad.</p>
           <section class="twin-inputs" aria-label="Modalidad y mandos">
             <div class="twin-input-head">
               <label for="twin-modality">Modalidad</label>
@@ -351,13 +353,17 @@
               <p data-voice-status role="status">La orden de voz requiere una confirmación.</p>
             </section>
             <div class="twin-program-tools">
-              <select class="form-select form-select-sm" data-real-demo aria-label="DEMO programada del servidor" hidden></select>
-              <button class="btn btn-outline-panel" type="button" data-program>Ejecutar DEMO programada</button>
+              <div class="twin-saved-route" data-saved-route hidden>
+                <label for="twin-saved-route">Recorrido guardado</label>
+                <select id="twin-saved-route" class="form-select form-select-sm" data-real-demo aria-describedby="twin-route-note"></select>
+                <p id="twin-route-note" data-route-note></p>
+              </div>
+              <button class="btn btn-outline-panel" type="button" data-program>Simular recorrido</button>
               <button class="btn btn-quiet" type="button" data-pose-reset>Centrar réplica</button>
             </div>
           </section>
           <section class="twin-local-history" aria-label="Historial de la simulación" hidden>
-            <h3>Historial DEMO</h3>
+            <h3>Historial de simulación</h3>
             <p>Órdenes de esta simulación.</p>
             <ol class="twin-events"></ol>
           </section>

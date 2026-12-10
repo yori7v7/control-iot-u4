@@ -59,6 +59,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const history = select('.twin-events');
   const program = select('[data-program]');
   const operation = select('#twin-operation');
+  const remoteMode = () => operation.value !== 'demo';
+  const physicalMode = () => operation.value === 'physical';
   const arm = select('[data-arm-real]');
   const inputs = select('.twin-inputs');
   const realDemos = select('[data-real-demo]');
@@ -87,6 +89,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   let lastEvents;
   let lastRows;
   let realDemoKey;
+  let selectedOperation = operation.value;
 
   function text(element, content) {
     if (element.textContent !== content) element.textContent = content;
@@ -109,7 +112,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
       else hornSound.stop();
     }
     program.disabled = !ready || monitoring || state.state === 'programa' ||
-      (operation.value === 'real' && (!realState?.armed || realState.stopping || !realDemos.value));
+      (remoteMode() && (!realState?.armed || realState.stopping || !realDemos.value));
     poseReset.disabled = !ready || state.pending;
     if (lamps !== state.lights) {
       lamps = state.lights;
@@ -149,8 +152,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
 
   function renderManual() {
     dashboard.setControl({ armed: true, canCommand: manualAvailable, canStop: ready, catalogReady: ready,
-      catalogStatus: operation.value === 'demo' ? 'DEMO local' :
-        realState?.physical ? 'REAL físico · turno activo' : 'REAL lógico · despacho inhibido' });
+      catalogStatus: !remoteMode() ? 'Simulación' : physicalMode() ? 'Control físico' : 'Registro lógico' });
   }
 
   function manualMode(source) {
@@ -171,7 +173,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     for (const panel of panels) panel.hidden = panel.dataset.twinPanel !== mode;
     section.dataset.modality = mode;
     if (!ready || activeView !== 'control' || document.hidden ||
-        (operation.value === 'real' && !real?.armed())) return;
+        (remoteMode() && !real?.armed())) return;
     const panel = panels.find(item => item.dataset.twinPanel === mode);
     arbiter.select(mode, source => mode === 'manual' ? manualMode(source)
       : controls[mode](panel, source, wake, { voiceToken }));
@@ -179,25 +181,38 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }
 
   function showOperation() {
-    const remote = operation.value === 'real';
+    const remote = remoteMode();
+    const physical = physicalMode();
     const monitoring = activeView === 'monitoreo';
-    text(select('[data-arm-status]'), remote && realState?.armed
-      ? (realState.physical ? 'REAL armado · físico' : 'REAL armado · lógico') : 'REAL desarmado');
+    const modeStatus = physical
+      ? (realState?.physical ? 'Control habilitado' : 'Control desarmado')
+      : (realState?.armed ? 'Registro activo' : 'Registro detenido');
+    text(select('[data-arm-status]'), !remote ? 'Solo en pantalla' : monitoring ? 'Solo observación' : modeStatus);
     select('.twin-real-status').hidden = !remote || !realState;
     select('[data-real-access]').hidden = !remote || Boolean(realState);
     select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
     localHistory.hidden = remote || !monitoring;
     inputs.hidden = monitoring || (remote && !realState?.armed);
-    realDemos.hidden = !remote || !realState?.demos.length;
+    select('[data-saved-route]').hidden = !remote || !realState?.demos.length;
     program.hidden = remote && !realState?.demos.length;
+    text(program, !remote ? 'Simular recorrido' : physical ? 'Ejecutar recorrido en el vehículo' : 'Registrar recorrido');
     select('[data-propose]').hidden = remote;
     select('[data-transcript]').readOnly = remote;
     arm.hidden = monitoring;
     arm.disabled = !ready || (!realState?.armed && !real?.canArm());
-    text(arm, realState?.armed ? 'Desarmar REAL' :
-      realState?.offeringPhysical ? 'Armar control físico' : 'Armar registro lógico');
+    text(arm, physical
+      ? (realState?.armed ? 'Desarmar control físico' : 'Habilitar control físico')
+      : (realState?.armed ? 'Detener registro' : 'Iniciar registro'));
     text(select('[data-full-stop]'), remote ? 'Detener gemelo' : 'Detener simulación');
     text(readouts.state.previousElementSibling, remote ? 'Pose estimada' : 'Estado');
+  }
+
+  function updateRouteNote() {
+    const route = realState?.demos.find(item => String(item.id_demo) === realDemos.value);
+    const description = typeof route?.descripcion === 'string' && route.descripcion.trim();
+    text(select('[data-route-note]'), description || (physicalMode()
+      ? 'El recorrido utiliza el vehículo de esta unidad.'
+      : 'El recorrido se registra en el servidor.'));
   }
 
   function rows(target, records) {
@@ -242,9 +257,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     if (key !== realDemoKey) {
       realDemoKey = key;
       const previous = realDemos.value;
-      realDemos.replaceChildren(...state.demos.map(item => new Option(item.nombre, item.id_demo)));
+      realDemos.replaceChildren(new Option('Selecciona un recorrido', ''),
+        ...state.demos.map(item => new Option(item.nombre, item.id_demo)));
       if (Array.from(realDemos.options).some(item => item.value === previous)) realDemos.value = previous;
     }
+    updateRouteNote();
     showOperation();
     if (wasArmed && !state.armed) arbiter.release({ remote: false });
     if (state.armed && !wasArmed) selectMode();
@@ -259,6 +276,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     realHealth = undefined;
     transport?.close();
     realState = undefined;
+    realDemoKey = undefined;
+    realDemos.replaceChildren();
   }
 
   function changeOperation() {
@@ -267,8 +286,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     motion.dispatch(0);
     motion.resetPose({ auxiliaries: true });
     lastCommand = '—';
-    const session = operation.value === 'real' && platform();
-    text(select('[data-twin-unit]'), session ? 'Unidad ' + session.vehicleId : 'RC-IOT-001');
+    const session = remoteMode() && platform();
+    text(select('[data-twin-unit]'), !session ? 'RC-IOT-001'
+      : session.vehicleId === 1 ? 'RC-IOT-001 · Unidad 1' : 'Unidad ' + session.vehicleId);
     showOperation();
     if (!session) {
       for (const channel of ['api', 'ws', 'rds']) indicators.set(channel, 'not-required');
@@ -284,6 +304,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     real = createTwinSync({
       vehicleId: session.vehicleId, api, sessionValid: session.sessionValid,
       physicalBuyer: session.vehicleId === 1 && session.role === 'usuario',
+      controlMode: operation.value,
       localClock: socketUrl.protocol === 'ws:',
       connect: ({ signal: socketSignal, ...callbacks }) => new WebSocketClient({
         ...callbacks, url: socketUrl.href, vehicleId: session.vehicleId, expectedProtocol: 'iot43',
@@ -390,7 +411,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }, options);
   function suspend() {
     arbiter.release();
-    if (real) real.stop({ disarm: true, reason: 'Control suspendido. Vuelve a armar REAL.' });
+    if (real) real.stop({ disarm: true, reason: 'Control suspendido. Actívalo nuevamente cuando estés listo.' });
   }
 
   window.addEventListener('pagehide', suspend, options);
@@ -411,21 +432,27 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   select('[data-full-stop]').addEventListener('click', () => arbiter.stop({ forceRemote: true }), options);
   input.addEventListener('change', selectMode, options);
   operation.addEventListener('change', async () => {
-    if (operation.value === 'demo' && real) {
-      operation.value = 'real';
+    const next = operation.value;
+    if (next === selectedOperation) return;
+    if (real) {
+      operation.value = selectedOperation;
       operation.disabled = true;
       await real.leave();
       if (signal.aborted) return;
-      operation.value = 'demo';
+      operation.value = next;
       operation.disabled = false;
     }
+    selectedOperation = next;
     changeOperation();
   }, options);
   arm.addEventListener('click', () => {
-    if (real?.armed()) real.stop({ disarm: true, reason: 'REAL desarmado.' });
+    if (real?.armed()) real.stop({ disarm: true, reason: physicalMode() ? 'Control desarmado.' : 'Registro detenido.' });
     else real?.arm();
   }, options);
-  realDemos.addEventListener('change', () => render(motion.snapshot()), options);
+  realDemos.addEventListener('change', () => {
+    updateRouteNote();
+    render(motion.snapshot());
+  }, options);
   program.addEventListener('click', () => {
     if (real) real.play(Number(realDemos.value));
     else if (operation.value === 'demo') arbiter.play(practiceRun);

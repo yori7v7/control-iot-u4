@@ -34,9 +34,10 @@ function catalogFor(rows, vehicleId) {
   return catalog;
 }
 
-// One lifetime per selected REAL session. No write is retried.
+// One lifetime per selected remote mode. No write is retried.
 export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange, onPose,
-  onStop, physicalBuyer = false, localClock = false, now = Date.now, elapsed = () => performance.now() }) {
+  onStop, physicalBuyer = false, controlMode = physicalBuyer ? 'physical' : 'logical',
+  localClock = false, now = Date.now, elapsed = () => performance.now() }) {
   const scope = new AbortController();
   const options = { signal: scope.signal };
   const state = { ws: 'connecting', ready: false, armed: false, dispatch: null,
@@ -74,20 +75,20 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (scope.signal.aborted) return;
     if (phase) state.phase = phase;
     onChange({ ...state, stopping: stopPending, codes: [...catalog.keys()],
-      physical: Boolean(lease), offeringPhysical: physicalReady(state.dispatch), claiming });
+      physical: Boolean(lease), claiming });
   }
 
   function canArm() {
     return state.ready && state.ws === 'connected' && state.dispatch &&
-      (inhibited(state.dispatch) || (physicalBuyer && physicalReady(state.dispatch))) &&
+      (controlMode === 'physical' ? physicalBuyer && physicalReady(state.dispatch) : inhibited(state.dispatch)) &&
       catalog.has(0) && sessionValid() && !stopPending && !claiming && !scope.signal.aborted;
   }
 
   function arm() {
     if (!canArm()) return false;
-    if (physicalReady(state.dispatch)) return armPhysical();
+    if (controlMode === 'physical') return armPhysical();
     state.armed = true;
-    publish('Armado para registro lógico. Despacho físico inhibido.');
+    publish('Registro iniciado. Las órdenes solo se guardan en el servidor.');
     return true;
   }
 
@@ -105,7 +106,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       lease = granted;
       state.armed = true;
       leaseTimer = setTimeout(renew, 900);
-      publish('REAL armado. Turno físico activo y acuses del dispositivo verificados.');
+      publish('Control físico habilitado. Las órdenes se envían al dispositivo.');
       return true;
     } catch {
       publish('El turno físico no está disponible.');
@@ -195,16 +196,18 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     const wasPhysical = physicalReady(state.dispatch);
     state.dispatch = value;
     if (physicalReady(value)) {
-      if (state.armed && !lease) stop({ disarm: true, request: false, reason: 'Despacho físico detectado. Arma un turno físico.' });
-      else if (!wasPhysical) publish('Dispositivo con ACK. Armado explícito requerido.');
+      if (state.armed && !lease) stop({ disarm: true, request: false, reason: 'Se detuvo el registro. El servidor habilitó el despacho físico.' });
+      else if (!wasPhysical) publish(controlMode === 'physical' && physicalBuyer
+        ? 'Dispositivo verificado. Habilita el control cuando el equipo esté listo.'
+        : 'Despacho físico disponible. El registro lógico requiere despacho inhibido.');
       return;
     }
     if (wasPhysical || lease) {
-      stop({ disarm: true, request: false, reason: 'Enlace físico perdido. REAL desarmado, watchdog del equipo activo.' });
+      stop({ disarm: true, request: false, reason: 'Enlace físico perdido. Control desarmado.' });
       return;
     }
     if (!inhibited(value)) {
-      const reason = 'Despacho físico sin inhibición verificada. REAL queda en observación.';
+      const reason = 'Control suspendido. Puedes observar la unidad.';
       if (state.armed || wasInhibited) stop({ disarm: true, request: false, reason });
       else publish(reason);
     }
@@ -248,11 +251,14 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         item.id_demo > 0 && typeof item.nombre === 'string' && item.activo === true);
       state.ready = true;
       setDispatch(dispatch);
-      publish(first && inhibited(dispatch) ? 'WSS verificado. Armado requerido para registrar órdenes.' : undefined);
+      publish(first && inhibited(dispatch)
+        ? (controlMode === 'physical' ? 'Despacho físico inhibido. El equipo permanece en observación.'
+          : 'Conexión verificada. Inicia el registro para guardar órdenes.')
+        : undefined);
       if (first) history();
     })().catch(error => {
       if (version === connection && !scope.signal.aborted) {
-        unsafe('Permisos o estado sin verificar. REAL desarmado.', [401, 403, 404].includes(error.status));
+        unsafe('Permisos o estado sin verificar. Control suspendido.', [401, 403, 404].includes(error.status));
       }
     }).finally(() => { if (reconciling === slot) reconciling = undefined; });
   }
@@ -264,7 +270,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       connection += 1;
       snapshot = state.ready = false;
       receipts.clear();
-      stop({ disarm: true, reason: 'WSS interrumpido. Parada visual y REAL desarmado.' });
+      stop({ disarm: true, reason: 'Conexión interrumpida. Control suspendido.' });
     } else publish();
   }
 
@@ -429,7 +435,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       } : undefined);
       if (scope.signal.aborted || ticket !== latestRequest) return;
       if (response.codigo !== ticket.command.code || response.comando !== ticket.command.name) {
-        stop({ disarm: true, reason: 'Respuesta distinta al catálogo efectivo. REAL desarmado.' });
+        stop({ disarm: true, reason: 'Respuesta distinta al catálogo efectivo. Control suspendido.' });
         return;
       }
       if (ticket.stop) {
@@ -456,7 +462,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         state.armed = false;
         publish('STOP visual. Registro de DETENER sin confirmar.');
       } else if (ticket === latestRequest || !attempted) {
-        stop({ disarm: true, reason: 'Orden rechazada o resultado incierto. REAL desarmado.' });
+        stop({ disarm: true, reason: 'Orden rechazada o resultado incierto. Control suspendido.' });
       }
     }
   }
@@ -502,7 +508,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     const command = catalog.get(code);
     if (!state.armed || !canArm() || demo || remoteDemo || code === 0) return false;
     if (!command) {
-      publish('El catálogo efectivo no autoriza esa orden en REAL.');
+      publish('Esa orden no está autorizada para la unidad.');
       return false;
     }
     const directional = isTwinDirection(code);
@@ -531,7 +537,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         state.demos.some(item => item.id_demo === id) && enqueue({ demoId: id });
     },
     leave() {
-      stop({ disarm: true, reason: 'Saliendo de REAL. STOP visual.' });
+      stop({ disarm: true, reason: 'Cambio de modo. Se detuvo el gemelo.' });
       return draining ? new Promise(resolve => { leaving = resolve; }) : Promise.resolve();
     },
     close() {
