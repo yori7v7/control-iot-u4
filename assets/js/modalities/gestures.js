@@ -1,15 +1,17 @@
 import { analyzeHands, displayFlipsCamera } from './source/gestures/gesture-engine.js';
 import { Calibration, STEPS } from './source/gestures/calibration.js';
 import { Camera } from './source/gestures/camera.js';
+import { HandIdentity } from './source/gestures/hand-identity.js';
 import { HandTracker } from './source/gestures/hand-tracker.js';
 import { CommandController } from './source/gestures/command-controller.js';
 import { CONFIG } from './source/gestures/config.js';
-import { createHandOverlay, inconsistentHandTracks } from './hand-overlay.js';
+import { createHandOverlay } from './hand-overlay.js';
 
 export function mountGestures(panel, source, wake, { CameraInput = Camera, Tracker = HandTracker } = {}) {
   const video = panel.querySelector('video');
   const viewport = video.parentElement;
-  const overlay = createHandOverlay(viewport.querySelector('canvas'), video);
+  const canvas = viewport.querySelector('canvas');
+  const overlay = createHandOverlay(canvas, video);
   const mirrorView = panel.querySelector('[data-mirror-view]');
   const counter = panel.querySelector('[data-hand-count]');
   const progress = panel.querySelector('[data-calibration-progress]');
@@ -18,6 +20,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   const mirrored = panel.querySelector('[data-mirrored]');
   const status = panel.querySelector('[role="status"]');
   const calibration = new Calibration();
+  const identity = new HandIdentity();
   const camera = new CameraInput(video);
   const listener = { signal: source.signal };
   let enabled = false;
@@ -26,10 +29,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   let previous = null;
   let previousPreview = null;
   let strictLightAt = null;
-  let anatomy;
-  let deviceId;
-  let tracks;
-  let lastSeen;
+  let identityBlocked = false;
   const flip = () => displayFlipsCamera(mirrorView.checked, mirrored.checked);
   const controller = new CommandController({
     onNotice(event) {
@@ -41,29 +41,13 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     onError: () => close('Error de seguimiento. Reactiva la cámara.'),
     onFrame(hands, aspect, now, stalledSince, frame) {
       if (!enabled || !source.alive()) return;
-      let result = analyzeHands(hands, {
-        aspect, calibration: calibration.result, sourceMirrored: mirrored.checked, previous,
-        previousPreview, retainLights: strictLightAt !== null && now - strictLightAt <= CONFIG.lightsHoldMs,
-      });
-      if (!calibrating && calibration.result && inconsistentHandTracks(tracks, result.bySide)) {
-        result = { ...result, kind: 'conflict', code: null, bySide: {} };
-      } else if (result.bySide.Left && result.bySide.Right) {
-        tracks = result.bySide;
-        lastSeen = now;
-      } else if (!hands.length && now - lastSeen > CONFIG.lossMs) tracks = undefined;
-      overlay.frame(result.bySide, hands, flip(), calibration.result?.references);
-      const count = viewport.querySelector('canvas').dataset.landmarks ?? '0';
+      const resolved = identity.resolve(hands, now);
+      overlay.frame(resolved.detections, flip(), calibration.result?.references);
+      const count = canvas.dataset.landmarks ?? '0';
       counter.textContent = `${count} / 42 landmarks`;
       if (calibrating) {
-        calibration.update(hands, aspect, now);
+        calibration.update(resolved, aspect, now);
         if (calibration.result) {
-          const signature = Object.keys(calibration.result.labels).find(label => calibration.result.labels[label] === 'Right');
-          if (anatomy && anatomy !== signature) {
-            calibration.reset({ sourceMirrored: mirrored.checked });
-            status.textContent = 'La lateralidad cambió. Repite desde tu mano derecha física.';
-            return;
-          }
-          anatomy = signature;
           calibrating = false;
           progress.hidden = true;
           controller.start();
@@ -76,7 +60,25 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
         }
         return;
       }
+      if (resolved.ambiguous) {
+        if (calibration.result && !identityBlocked) {
+          controller.stop('Lateralidad dudosa.');
+          controller.start();
+          previous = previousPreview = strictLightAt = null;
+        }
+        identityBlocked = true;
+        const hint = 'Lateralidad dudosa. Separa las manos para recuperar el seguimiento.';
+        if (status.textContent !== hint) status.textContent = hint;
+        return;
+      }
+      const recovered = identityBlocked;
+      identityBlocked = false;
+      if (recovered && !calibration.result) status.textContent = 'Calibra antes de dar órdenes.';
       if (!calibration.result) return;
+      const result = analyzeHands(resolved, {
+        aspect, calibration: calibration.result, previous, previousPreview,
+        retainLights: strictLightAt !== null && now - strictLightAt <= CONFIG.lightsHoldMs,
+      });
       if (result.code !== 16) strictLightAt = null;
       else if (result.evidence !== 'compatible') strictLightAt = now;
       if (stalledSince !== undefined) result.since = stalledSince;
@@ -84,7 +86,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
       previous = result.kind === 'direction' ? result.code : null;
       previousPreview = result.rightCode;
       const hint = result.kind === 'conflict'
-        ? 'Lateralidad dudosa. Separa las manos y vuelve a neutral.'
+        ? result.reason
         : result.kind === 'lost'
         ? 'Calibración lista. Mantén ambas manos en el cuadro.'
         : 'Calibración lista. Seguimiento activo.';
@@ -100,7 +102,8 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     controller.close();
     calibration.reset({ sourceMirrored: mirrored.checked });
     previous = previousPreview = strictLightAt = null;
-    tracks = lastSeen = undefined;
+    identity.reset(mirrored.checked);
+    identityBlocked = false;
     calibrate.disabled = true;
     button.disabled = false;
     button.textContent = 'Activar cámara';
@@ -119,9 +122,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
       if (!await camera.start(() => close('La cámara dejó de enviar vídeo.')) || !source.alive() ||
           ticket !== source.ticket()) return;
       if (!await tracker.start() || !source.alive() || ticket !== source.ticket()) return;
-      const nextId = camera.stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
-      if (deviceId && nextId && deviceId !== nextId) anatomy = undefined;
-      deviceId = nextId;
+      identity.reset(mirrored.checked);
       starting = false;
       enabled = true;
       viewport.hidden = false;
@@ -139,7 +140,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     source.send(0);
     controller.close();
     calibration.reset({ sourceMirrored: mirrored.checked });
-    tracks = lastSeen = undefined;
+    identityBlocked = false;
     previous = previousPreview = strictLightAt = null;
     calibrating = true;
     progress.hidden = false;
@@ -147,10 +148,12 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     status.textContent = STEPS[0];
   }, listener);
   mirrored.addEventListener('change', () => {
-    anatomy = undefined;
     if (enabled || starting) close('Cambió el espejo de origen. Activa y calibra de nuevo.');
   }, listener);
-  mirrorView.addEventListener('change', () => viewport.classList.toggle('mirrored', flip()), listener);
+  mirrorView.addEventListener('change', () => {
+    viewport.classList.toggle('mirrored', flip());
+    overlay.setFlip(flip());
+  }, listener);
   source.signal.addEventListener('abort', () => { close(undefined, false); overlay.dispose(); }, { once: true });
   return { reset: () => close('Detenido. Reactiva y calibra la cámara.', false) };
 }

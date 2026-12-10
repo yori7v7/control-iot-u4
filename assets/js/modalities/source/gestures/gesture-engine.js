@@ -226,27 +226,26 @@ function rightGesture(info, angularSector) {
     { candidate: angularSector, reason: null };
 }
 
-export function analyzeHands(hands, { aspect = 1, calibration = null, previous = null,
-  previousPreview = null, sourceMirrored = false, retainLights = false, config = CONFIG } = {}) {
+export function analyzeHands(identity, { aspect = 1, calibration = null, previous = null,
+  previousPreview = null, retainLights = false, config = CONFIG } = {}) {
   const bySide = {};
   const detections = [];
-  let ambiguous = false;
-  const sign = calibration?.axisSign ?? cameraAxisSign(sourceMirrored);
-  for (const hand of hands) {
-    const label = hand?.label ?? null;
-    const side = calibration?.labels?.[label] ?? label;
-    const detection = { side, label, score: hand?.score ?? null, reason: null };
+  let ambiguous = identity.ambiguous;
+  const sign = calibration?.axisSign ?? cameraAxisSign();
+  for (const { hand, side } of identity.detections) {
+    const detection = { side, label: hand.label, score: hand.score, reason: null };
     detections.push(detection);
-    const reliableSide = ['Left','Right'].includes(side) && Number.isFinite(detection.score) &&
-      detection.score >= config.handednessScore;
+    if (!side) {
+      detection.reason = 'Lateralidad sin confianza suficiente.';
+      continue;
+    }
     const { info, reason } = inspectHandGeometry(hand, aspect, config, sign);
-    const right = side === 'Right' && reliableSide && !bySide.Right && (info || reason === 'geometry');
+    const right = side === 'Right' && (info || reason === 'geometry');
     const view = right ? directionalImage(hand, aspect, sign, config) : null;
     const directional = view ? inspectDirectionalPose(hand, aspect, complete(hand.world), info, config) : null;
     if (right) Object.assign(detection, { view, directional });
-    if ((!info && !directional?.valid) || !reliableSide || bySide[side]) {
-      detection.reason = GEOMETRY_REASONS[reason] ?? (reliableSide ?
-        'Dos detecciones tienen la misma lateralidad.' : 'Lateralidad sin confianza suficiente.');
+    if (!info && !directional?.valid) {
+      detection.reason = GEOMETRY_REASONS[reason];
       ambiguous = true;
       continue;
     }

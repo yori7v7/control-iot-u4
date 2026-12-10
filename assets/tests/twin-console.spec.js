@@ -173,13 +173,26 @@ test('el giroscopio calibra por muestras, requiere habilitación y se detiene al
 });
 
 test.describe('cámara y gestos', () => {
-  test('la cámara se calibra con el reconocedor 5.1 y libera el flujo al cambiar de modalidad', async ({ page }) => {
+  test('las cuatro etapas conservan las manos anatómicas y sólo habilitan sus órdenes', async ({ page }) => {
+    test.setTimeout(45000);
+    await page.addInitScript(() => {
+      const { clearRect, fillText } = CanvasRenderingContext2D.prototype;
+      CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+        if (this.canvas.closest('.twin-hand-view')) window.handLabels = [];
+        return clearRect.apply(this, args);
+      };
+      CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+        if (this.canvas.closest('.twin-hand-view')) window.handLabels.push(text);
+        return fillText.call(this, text, ...args);
+      };
+    });
     await page.route('**/vendor/mediapipe/vision_bundle.mjs', route => route.fulfill({
       contentType: 'text/javascript',
       body: `export const FilesetResolver = { forVisionTasks: async () => ({}) };
         export const HandLandmarker = { createFromOptions: async () => ({
           detectForVideo() {
             const hands = window.hands || [];
+            window.handFrames = (window.handFrames || 0) + 1;
             return { landmarks: hands.map(hand => hand.landmarks), worldLandmarks: hands.map(hand => hand.world),
               handedness: hands.map(hand => [{ categoryName: hand.label, score: hand.score }]) };
           }, close() { window.detectorClosed = true; }
@@ -195,35 +208,76 @@ test.describe('cámara y gestos', () => {
     const left = hand('Left', FIST, { aspect });
     const up = hand('Right', INDEX, { aspect });
     const across = hand('Right', INDEX, { aspect, direction: 90 });
+    const wrongUp = hand('Left', INDEX, { aspect });
+    const wrongAcross = hand('Left', INDEX, { aspect, direction: 90 });
+    const leftLights = hand('Left', 'EEFFF', { aspect });
+    const rightLights = hand('Right', 'EEFFF', { aspect });
     const status = page.locator('[data-twin-panel="gestures"] [role=status]');
+    const last = page.locator('[data-twin-last]');
     const feed = hands => page.evaluate(value => { window.hands = value; }, hands);
-    async function calibrate() {
+    const seen = () => page.evaluate(() => window.handLabels);
+    const expectLabels = labels => expect.poll(seen).toEqual(labels);
+    async function hold(hands) {
+      const initial = await page.evaluate(() => window.handFrames);
+      await feed(hands);
+      await expect.poll(() => page.evaluate(() => window.handFrames)).toBeGreaterThan(initial + 13);
+    }
+    async function calibrate(challenge = false) {
       await page.getByRole('button', { name: 'Calibrar manos' }).click();
+      const wrong = [left, right, wrongUp, wrongAcross];
       for (const [index, shape] of [right, left, up, across].entries()) {
+        if (challenge) {
+          await hold([wrong[index]]);
+          await expectLabels([index === 1 ? 'Derecha' : 'Izquierda']);
+          await expect(status).toContainText(`Paso ${index + 1}/4`);
+          await expect(status).toContainText('Mano incorrecta');
+          await expect(state(page)).toHaveText('Detenido');
+        }
         await feed([shape]);
+        await expectLabels([index === 1 ? 'Izquierda' : 'Derecha']);
         if (index < 3) await expect(status).toContainText(`Paso ${index + 2}/4`);
       }
       await expect(status).toContainText('Calibración lista');
     }
+    await feed([left, right]);
+    await expectLabels(['Izquierda', 'Derecha']);
+    await calibrate(true);
     await calibrate();
-    await calibrate();
+    await hold([right, wrongAcross]);
+    await expect(last).toHaveText('Detener');
     await feed([across, left]);
+    await expectLabels(['Derecha', 'Izquierda']);
     await expect(page.locator('[data-hand-count]')).toHaveText('42 / 42 landmarks');
-    await expect(state(page)).toHaveText('Derecha');
+    await expect(last).toHaveText('Derecha');
     await page.getByLabel('Ver como espejo').uncheck();
     await expect(page.locator('.twin-hand-view')).not.toHaveClass(/mirrored/);
-    await feed([]);
-    await expect(page.locator('[data-hand-count]')).toHaveText('0 / 42 landmarks');
+    await feed([left, across]);
+    await expectLabels(['Izquierda', 'Derecha']);
+    await hold([{ ...left, label: 'Right' }, { ...across, label: 'Left' }]);
+    await expectLabels(['Lateralidad dudosa', 'Lateralidad dudosa']);
+    await expect(status).toContainText('Lateralidad dudosa');
     await expect(state(page)).toHaveText('Detenido');
-    await feed([across, left]);
-    await expect(page.locator('[data-hand-count]')).toHaveText('42 / 42 landmarks');
     await feed([right, left]);
-    await expect(state(page)).toHaveText('Detenido');
+    await expectLabels(['Derecha', 'Izquierda']);
+    await hold([left, rightLights]);
+    await expect(last).toHaveText('Detener');
+    await feed([right, leftLights]);
+    await expect(last).toHaveText('Luces');
+    await feed([left]);
+    await expectLabels(['Izquierda']);
+    await expect(page.locator('[data-hand-count]')).toHaveText('21 / 42 landmarks');
+    await expect(last).toHaveText('Detener');
+    await feed([right, left]);
+    await expectLabels(['Derecha', 'Izquierda']);
     await page.getByRole('button', { name: 'Cerrar cámara' }).click();
     await expect(video).toBeHidden();
     await page.getByRole('button', { name: 'Activar cámara' }).click();
     await expect(video).toBeVisible();
+    await expectLabels(['Derecha', 'Izquierda']);
+    await expect(status).toContainText('Calibra antes de dar órdenes');
     await calibrate();
+    await feed([left, across]);
+    await expect(last).toHaveText('Derecha');
     await modality(page).selectOption('manual');
     expect(await video.evaluate(node => node.srcObject === null)).toBeTruthy();
     expect(await page.evaluate(() => window.detectorClosed)).toBeTruthy();

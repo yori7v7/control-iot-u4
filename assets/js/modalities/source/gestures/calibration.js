@@ -15,6 +15,7 @@ const MAX_DRIFT = 22;
 const MAX_TILT = 12;
 const RIGHT_TOLERANCE = 20;
 const FRAME_MARGIN = 0.035;
+const EXPECTED_SIDES = ['Right', 'Left', 'Right', 'Right'];
 const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const signed = value => ((value + 540) % 360) - 180;
 
@@ -91,24 +92,19 @@ export class Calibration {
     return null;
   }
 
-  update(hands, aspect, now) {
+  update({ detections, ambiguous }, aspect, now) {
     if (this.result) return this.result;
-    if (hands.length === 0) return this.reject('out-of-frame', now);
-    if (hands.length > 1) return this.reject('one-hand', now);
-    const [hand] = hands;
+    if (detections.length === 0) return this.reject('out-of-frame', now);
+    if (detections.length > 1) return this.reject('one-hand', now);
+    const [{ hand, side }] = detections;
+    if (ambiguous || side !== EXPECTED_SIDES[this.step]) {
+      this.capture = null;
+      return this.reject(ambiguous ? 'handedness' : 'wrong-hand', now);
+    }
     const { info, reason } = inspectHandGeometry(hand, aspect, this.config, this.axisSign);
     if (!info) return this.reject(reason === 'out-of-frame' ? reason : 'landmarks', now);
     if (hand.landmarks.some(({ x, y }) => x < -FRAME_MARGIN || x > 1 + FRAME_MARGIN ||
         y < -FRAME_MARGIN || y > 1 + FRAME_MARGIN)) return this.reject('out-of-frame', now);
-
-    const { label, score } = hand;
-    if (!['Left', 'Right'].includes(label) || !Number.isFinite(score) || score < this.config.handednessScore) {
-      return this.reject('handedness', now);
-    }
-    const right = this.samples[0]?.label;
-    if ((this.step === 1 && label === right) || (this.step >= 2 && label !== right)) {
-      return this.reject('wrong-hand', now);
-    }
 
     const pointing = this.step >= 2;
     if (!pointing && !closedPose(info.fingers)) return this.reject('fist', now);
@@ -129,15 +125,12 @@ export class Calibration {
     }
 
     if (this.capture && now - this.capture.lastAt > MAX_PAUSE_MS) this.capture = null;
-    if (this.capture?.label !== undefined && this.capture.label !== label) {
-      return this.reject('wrong-hand', now);
-    }
     const axis = this.step === 3 ? 90 : 0;
     const deviation = pointing ? signed(direction - axis) : null;
     if (pointing && this.capture && (this.capture.axis !== axis ||
         Math.abs(deviation - median(this.capture.angles)) > MAX_DRIFT)) return this.reject('hold', now);
 
-    if (!this.capture) this.capture = { label, axis, elapsed: 0, sizes: [], angles: [], lastAt: now, paused: false };
+    if (!this.capture) this.capture = { axis, elapsed: 0, sizes: [], angles: [], lastAt: now, paused: false };
     const sample = this.capture;
     if (sample.sizes.length > 0 && now <= sample.lastAt) return null;
     if (!sample.paused) sample.elapsed += now - sample.lastAt;
@@ -152,7 +145,7 @@ export class Calibration {
     this.condition = sample.sizes.length === 1 ? 'hold' : 'capturing';
     if (sample.elapsed < this.config.debounceCalibrationMs || sample.sizes.length < MIN_SAMPLES) return null;
 
-    this.samples.push({ label, palm: median(sample.sizes), count: sample.sizes.length,
+    this.samples.push({ palm: median(sample.sizes), count: sample.sizes.length,
       deviation: pointing ? median(sample.angles) : null, axis });
     this.capture = null;
     this.step++;
@@ -162,7 +155,6 @@ export class Calibration {
     const [rightFist, leftFist, up, across] = this.samples;
     const raw = angle => ((angle * this.axisSign) + 360) % 360;
     this.result = {
-      labels: { [rightFist.label]: 'Right', [leftFist.label]: 'Left' },
       palms: { Right: rightFist.palm, Left: leftFist.palm },
       axisSign: this.axisSign,
       angleOffset: Math.max(-MAX_TILT, Math.min(MAX_TILT, up.deviation)),

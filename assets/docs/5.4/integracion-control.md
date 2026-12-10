@@ -46,7 +46,9 @@ El servidor de desarrollo reenvía las dos rutas existentes del laboratorio desd
 | `assets/js/twin/twin-console.js`, `twin-renderer.js`, `index.html` y `twin-console.css` | Integran el panel en la consola y trasladan el mismo visor entre CONTROL y MONITOREO. |
 | `assets/js/modalities/` | Adaptadores de gestos, giroscopio y voz. Las fuentes se aislaron para reutilizar sus motores y controladores vigentes. |
 
-Las fuentes corresponden a los `main` cotejados de 5.1 `caab0fd`, 5.2 `7ff1cc8` y 5.3 `9b05544`. Se conserva el modelo de manos de 5.1, con su licencia, y se fija MediaPipe Tasks Vision en `0.10.21`. La calibración vincula etiquetas del detector con anatomía y conserva la asignación de la misma cámara al recalibrar. La continuidad sólo veta saltos incompatibles de etiquetas y el cruce gradual no se clasifica por posición en pantalla. El motor 3D y el árbitro usan códigos lógicos e interfaces locales, sin depender del DOM de los repositorios auxiliares.
+Las fuentes corresponden a los `main` cotejados de 5.1 `caab0fd`, 5.2 `7ff1cc8` y 5.3 `9b05544`. Se conserva el modelo de manos de 5.1, con su licencia, y se fija MediaPipe Tasks Vision en `0.10.21`. El motor 3D y el árbitro usan códigos lógicos e interfaces locales, sin depender del DOM de los repositorios auxiliares.
+
+`HandIdentity` proporciona la misma lateralidad anatómica al lienzo, a la calibración y a los comandos. Si el flujo de cámara ya viene espejado, corrige la etiqueta una vez. El espejo de presentación sólo cambia la proyección. Los cuatro pasos exigen derecha, izquierda, derecha y derecha, respectivamente. La calibración guarda las escalas de palma y las referencias del índice. La continuidad de muñeca puede vetar un intercambio abrupto de etiquetas, y las detecciones dudosas paran el DEMO hasta recuperar las manos. [Salida de Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web#outputs)
 
 ## Comprobaciones
 
