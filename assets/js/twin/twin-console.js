@@ -4,7 +4,7 @@ import { ConnectionIndicators } from '../ui/ConnectionIndicators.js';
 import { ApiClient } from '../services/ApiClient.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WebSocketClient } from '../services/WebSocketClient.js';
-import { startBrowserHeartbeat } from '../services/physical-heartbeat.js';
+import { startBrowserHeartbeat } from '../services/physical-heartbeat.js?v=2';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { mountGestures } from '../modalities/gestures.js';
 import { mountSensors } from '../modalities/sensors.js';
@@ -163,7 +163,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
 
   function manualMode(source) {
     const canSend = key => source.alive() && manualAvailable(key);
-    dashboard.setCatalog([], key => canSend(key) && source.send(commandCodes[key]));
+    dashboard.setCatalog([], key => {
+      const code = commandCodes[key];
+      const durationMs = isTwinDirection(code) ? TWIN_MOTION_LIMITS.defaultDurationMs : undefined;
+      return canSend(key) && source.send(code, { durationMs });
+    });
     renderManual();
     const joystick = new JoystickController({
       element: id('joystick'), knob: id('joystick-knob'), canCommand: canSend,
@@ -321,7 +325,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
       physicalBuyer: session.vehicleId === 1 && session.role === 'usuario',
       controlMode: operation.value,
       heartbeat: (permit, since, lost, { ownerAlive }) => startBrowserHeartbeat(
-        { baseUrl: session.baseUrl, vehicleId: session.vehicleId, session: session.token },
+        { baseUrl: session.baseUrl, vehicleId: session.vehicleId, session: session.token }, api,
         permit, since, lost, ownerAlive,
       ),
       voiceHealth: remoteVoiceHealth,

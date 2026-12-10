@@ -100,7 +100,7 @@ export function createTwinMotion(model, {
     idleState = reason;
   }
 
-  function applyStep(code, seconds) {
+  function applyStep(code, seconds, confirmed) {
     if (code === 0) return true;
     const { linear, angular } = velocities(code, fast);
     const halfTurn = angular * seconds / 2;
@@ -108,7 +108,7 @@ export function createTwinMotion(model, {
     const distance = linear * seconds * (halfTurn === 0 ? 1 : Math.sin(halfTurn) / halfTurn);
     const x = model.position.x + distance * Math.sin(middle);
     const z = model.position.z + distance * Math.cos(middle);
-    if (Math.hypot(x - origin.x, z - origin.z) > travelRadiusMeters) return false;
+    if (!confirmed && Math.hypot(x - origin.x, z - origin.z) > travelRadiusMeters) return false;
 
     model.position.x = x;
     model.position.z = z;
@@ -137,7 +137,7 @@ export function createTwinMotion(model, {
       for (const step of order.timeline) {
         if (step.until <= cursor) continue;
         const until = Math.min(end, step.until);
-        if (!applyStep(step.code, (until - cursor) / 1000)) {
+        if (!applyStep(step.code, (until - cursor) / 1000, order.confirmed)) {
           cancel('limite');
           break;
         }

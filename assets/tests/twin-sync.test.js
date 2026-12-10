@@ -330,6 +330,7 @@ test('una orden propia sustituida no oculta el ACK de la misma dirección y STOP
   await owner.open();
   await monitor.open();
   await owner.sync.arm();
+  assert.equal(owner.sync.send(5), false);
   owner.sync.send(5, 5000);
   await settle();
   owner.sync.send(2, 5000);
@@ -351,4 +352,31 @@ test('una orden propia sustituida no oculta el ACK de la misma dirección y STOP
   }
   owner.respond(1, move);
   await settle();
+});
+
+test('CONTROL y MONITOREO animan el ACK aun si la respuesta REST de CONTROL falla después', async t => {
+  const dispatch = { ...inhibited, estado: 'disponible_con_ack',
+    protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true };
+  const owner = fixture(t, { dispatch, physicalBuyer: true });
+  const monitor = fixture(t, { dispatch });
+  await owner.open();
+  await monitor.open();
+  await owner.sync.arm();
+  owner.sync.send(5, 5000);
+  await settle();
+  const move = owner.movement(5, 5, { fisico: true });
+  const ack = { id_vehiculo: vehicle, tipo_evento: 'ack_dispositivo', id_evento: 'ack-owner',
+    id_movimiento: move.id_evento, codigo: 5, duracion_ms: 4950, timestamp: date(7) };
+  for (const tab of [owner, monitor]) {
+    tab.event(move);
+    tab.event(ack);
+  }
+  const stops = owner.stops();
+  owner.writes[0].reject(Object.assign(new Error('timeout'), { kind: 'timeout' }));
+  await settle();
+  assert.deepEqual(owner.poses, monitor.poses);
+  assert.deepEqual(owner.poses[0].slice(0, 2), [5, { durationMs: 4950 }]);
+  assert.equal(owner.sync.armed(), true);
+  assert.equal(owner.stops(), stops);
+  assert.equal(monitor.writes.length, 0);
 });

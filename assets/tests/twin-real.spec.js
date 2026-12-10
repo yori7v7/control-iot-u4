@@ -125,6 +125,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
   const sockets = [];
   const posts = [];
   const renewedAt = [];
+  let slowRenewals = false;
+  let slowRenewalsCompleted = 0;
   const commandCatalog = catalog.map(row => ({ ...row, id_vehiculo: 1 }));
   const timestamp = () => new Date().toISOString();
   const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null, timestamp: null, estado: null };
@@ -152,7 +154,13 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       if (pathname === unit + '/armado') {
         expect(observing).toBe(false);
         if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
-        if (route.request().postDataJSON().permiso_control) renewedAt.push(Date.now());
+        if (route.request().postDataJSON().permiso_control) {
+          renewedAt.push(Date.now());
+          if (slowRenewals) {
+            await new Promise(resolve => setTimeout(resolve, 1600));
+            slowRenewalsCompleted++;
+          }
+        }
         return route.fulfill({ json: { permiso_control: permit } });
       }
       if (pathname === unit + '/movimientos') {
@@ -204,6 +212,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       return [start, Date.now()];
     });
     await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
+    slowRenewals = true;
     let releaseHealth;
     await page.route('**/voice/lab/health', async route => {
       await new Promise(resolve => { releaseHealth = resolve; });
@@ -217,6 +226,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     releaseHealth();
     await expect(page.locator('[data-record]')).toBeEnabled();
+    await expect.poll(() => slowRenewalsCompleted).toBeGreaterThanOrEqual(2);
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await modality.selectOption('manual');
     await expect(page.getByText('RC-IOT-001 · Unidad 1')).toBeVisible();
     const route = page.getByLabel('Recorrido guardado', { exact: true });
@@ -239,6 +250,10 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await expect(page.locator('[data-twin-last]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-twin-last]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-arm-status]')).toHaveText('Solo observación');
+    await expect.poll(async () => parseFloat((await page.locator('[data-twin-time]').innerText()).replace(',', '.')))
+      .toBeLessThan(3.7);
+    await expect(page.locator('[data-twin-state]')).toHaveText('Avanzar');
+    await expect(monitor.locator('[data-twin-state]')).toHaveText('Avanzar');
     await page.keyboard.up('ArrowUp');
     await expect.poll(() => posts.length).toBe(2);
     expect(posts[1].id_comando).toBe(87);

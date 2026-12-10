@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { maintainLease } from '../js/services/physical-heartbeat.js';
 
+test('una renovación de 1600 ms conserva el permiso confirmado por el servidor', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const attempts = [];
+  const failures = [];
+  t.after(maintainLease({
+    async maintainPhysicalControl(permit, { timeoutMs }) {
+      attempts.push(permit);
+      if (timeoutMs < 1600) throw Object.assign(new Error('timeout'), { kind: 'timeout' });
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      return { permiso_control: permit };
+    },
+  }, 'permiso-vigente', Date.now(), reason => failures.push(reason)));
+  for (let i = 0; i < 3; i += 1) {
+    t.mock.timers.tick(i ? 1 : 650);
+    t.mock.timers.tick(1600);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  assert.deepEqual(attempts, Array(3).fill('permiso-vigente'));
+  assert.deepEqual(failures, []);
+});
+
 test('renueva con el mismo permiso tras un fallo de red y cesa al perder el operador', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   let owner = true;

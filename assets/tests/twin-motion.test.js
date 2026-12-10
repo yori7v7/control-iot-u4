@@ -43,6 +43,18 @@ test('una orden con ACK conserva el plazo tras un fotograma tardío sin recupera
   assert.equal(tick(1000).state, 'detenido');
 });
 
+test('la pose confirmada cruza el límite visual local y conserva el vencimiento y STOP', () => {
+  const { motor, model, animate } = setup();
+  for (let index = 0; index < 2; index += 1) {
+    motor.dispatch(1, { durationMs: 5000, confirmed: true });
+    assert.equal(animate(5000).state, 'vencido');
+  }
+  assert.ok(model.position.z > TWIN_MOTION_LIMITS.travelRadiusMeters);
+  motor.dispatch(2, { durationMs: 5000, confirmed: true });
+  assert.equal(animate(1500).remainingMs, 3500);
+  assert.equal(motor.dispatch(0).state, 'detenido');
+});
+
 const directionCases = [
   [1, 0, 1, 0], [2, 0, -1, 0], [4, 0, 0, 1], [8, 0, 0, -1],
   [5, 1, 1, 1], [9, -1, 1, -1], [6, 1, -1, -1], [10, -1, -1, 1],

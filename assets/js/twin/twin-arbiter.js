@@ -22,12 +22,14 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
     program = false;
     heldMotion = false;
     if (rearm && current) current.heldDirection = null;
-    const state = motion.dispatch(0);
     if (reset) current?.adapter?.reset?.();
     const transport = real();
     if (transport && remote) transport.stop({ force: forceRemote });
-    else if (!transport && record) onCommand(0, current?.mode);
-    return publish(state);
+    else {
+      motion.dispatch(0);
+      if (!transport && record) onCommand(0, current?.mode);
+    }
+    return publish(motion.snapshot());
   }
 
   function release({ remote = true } = {}) {
