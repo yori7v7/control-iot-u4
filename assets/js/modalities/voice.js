@@ -9,9 +9,14 @@ import { TWIN_COMMANDS } from '../twin/twin-motion.js';
 
 const local = ['127.0.0.1', 'localhost'].includes(globalThis.location?.hostname);
 const providerBase = local ? '/voice/lab' : CONFIG.apiUrl + '/voice';
+const voiceService = createVoiceService({ providerBase, local });
+export const remoteVoiceHealth = local ? undefined : async ({ signal }) => {
+  const { configured, connectivity } = await voiceService.health(signal);
+  return { providers: { groq: { configurado: configured, conectividad: connectivity } } };
+};
 
 export function mountVoice(panel, source, wake, { voiceToken = () => '',
-  service = createVoiceService({ providerBase, local }), Recorder = AudioManager } = {}) {
+  service = voiceService, Recorder = AudioManager } = {}) {
   const get = name => panel.querySelector(`[data-${name}]`);
   const record = get('record');
   const finish = get('finish-recording');
@@ -126,7 +131,7 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
   });
 
   async function refresh() {
-    healthRequest?.abort();
+    if (healthRequest && !healthRequest.signal.aborted) return;
     const request = new AbortController();
     healthRequest = request;
     check.disabled = true;
@@ -141,6 +146,7 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
     } catch {
       if (!request.signal.aborted) available = false;
     } finally {
+      if (healthRequest === request) healthRequest = undefined;
       if (source.alive() && !request.signal.aborted) {
         if (!available) {
           health.textContent = local ? 'Laboratorio local de Groq no disponible.' : 'Servicio de IA remoto no disponible.';

@@ -176,9 +176,9 @@ export class ApiClient {
     });
   }
 
-  maintainPhysicalControl(permit = null) {
+  maintainPhysicalControl(permit = null, { signal, timeoutMs = 2400 } = {}) {
     return this.#request(`${this.#vehiclePath}/armado`, {
-      method: 'POST', body: { permiso_control: permit }, timeoutMs: 2400,
+      method: 'POST', body: { permiso_control: permit }, signal, timeoutMs,
       validate: data => typeof data?.permiso_control === 'string' && /^[A-Za-z0-9_-]{43}$/.test(data.permiso_control),
     });
   }

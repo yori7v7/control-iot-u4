@@ -321,3 +321,34 @@ test('laptop y observador requieren ACK físico y STOP físico se adelanta al PO
   assert.deepEqual(control.leases, ['adquirir', 'liberar ' + control.permit]);
   assert.equal(monitor.sync.armed(), false);
 });
+
+test('una orden propia sustituida no oculta el ACK de la misma dirección y STOP descarta un ACK tardío', async t => {
+  const dispatch = { ...inhibited, estado: 'disponible_con_ack',
+    protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true };
+  const owner = fixture(t, { dispatch, physicalBuyer: true });
+  const monitor = fixture(t, { dispatch });
+  await owner.open();
+  await monitor.open();
+  await owner.sync.arm();
+  owner.sync.send(5, 5000);
+  await settle();
+  owner.sync.send(2, 5000);
+  owner.sync.send(5, 5000);
+  owner.respond(0, owner.movement(5));
+  await settle();
+  const move = owner.movement(5, 10, { fisico: true, duracion_ms: 4980 });
+  const ack = { id_vehiculo: vehicle, tipo_evento: 'ack_dispositivo', id_evento: 'ack',
+    id_movimiento: move.id_evento, codigo: 5, duracion_ms: 4980, timestamp: date(11) };
+  for (const tab of [owner, monitor]) {
+    tab.event(move);
+    tab.event(ack);
+    tab.event(ack);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.durationMs]), [[5, 4980]]);
+    tab.event(tab.movement(2, 12, { fisico: true, duracion_ms: 4980 }));
+    tab.event(tab.movement(0, 13, { fisico: true, duracion_ms: 0 }));
+    tab.event({ ...ack, id_evento: 'late', id_movimiento: '2-12', codigo: 2, timestamp: date(14) });
+    assert.deepEqual(tab.poses.map(([code]) => code), [5, 0]);
+  }
+  owner.respond(1, move);
+  await settle();
+});

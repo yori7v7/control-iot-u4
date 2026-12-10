@@ -34,6 +34,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   let strictLightAt = null;
   let identityBlocked = false;
   let neutralFrame = false;
+  let awaitingNeutral = false;
   const flip = () => displayFlipsCamera(mirrorView.checked, mirrored.checked);
   const controller = new CommandController({
     onNotice(event) {
@@ -86,6 +87,12 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
         aspect, calibration: calibration.result, previous, previousPreview,
         retainLights: strictLightAt !== null && now - strictLightAt <= CONFIG.lightsHoldMs,
       });
+      if (!source.enabled()) return;
+      if (awaitingNeutral) {
+        if (result.kind !== 'stop') return;
+        awaitingNeutral = false;
+        controller.start();
+      }
       if (result.code !== 16) strictLightAt = null;
       else if (result.evidence !== 'compatible') strictLightAt = now;
       if (stalledSince !== undefined) result.since = stalledSince;
@@ -108,6 +115,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   function close(message = 'Activa la cámara y calibra ambas manos.', notify = true) {
     if (notify && (enabled || starting)) source.send(0);
     enabled = starting = calibrating = false;
+    awaitingNeutral = false;
     tracker.stop();
     camera.stop();
     controller.close();
@@ -125,14 +133,12 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
 
   button.addEventListener('click', async () => {
     if (enabled) { close(); return; }
-    const ticket = source.ticket();
     starting = true;
     button.disabled = true;
     status.textContent = 'Preparando cámara y seguimiento de manos…';
     try {
-      if (!await camera.start(() => close('La cámara dejó de enviar vídeo.')) || !source.alive() ||
-          ticket !== source.ticket()) return;
-      if (!await tracker.start() || !source.alive() || ticket !== source.ticket()) return;
+      if (!await camera.start(() => close('La cámara dejó de enviar vídeo.')) || !source.alive()) return;
+      if (!await tracker.start() || !source.alive()) return;
       identity.reset(mirrored.checked);
       starting = false;
       enabled = true;
@@ -143,7 +149,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
       status.textContent = 'Calibra antes de dar órdenes.';
       wake();
     } catch {
-      if (source.alive() && ticket === source.ticket()) close('No se pudo iniciar la cámara o el modelo local.');
+      if (source.alive()) close('No se pudo iniciar la cámara o el modelo local.');
     }
   }, listener);
 
@@ -166,5 +172,13 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     overlay.setFlip(flip());
   }, listener);
   source.signal.addEventListener('abort', () => { close(undefined, false); overlay.dispose(); }, { once: true });
-  return { reset: () => close('Detenido. Reactiva y calibra la cámara.', false) };
+  return { reset() {
+    previous = previousPreview = strictLightAt = null;
+    neutralFrame = false;
+    if (calibration.result) {
+      controller.close();
+      awaitingNeutral = true;
+      status.textContent = 'Calibración conservada. Muestra ambos puños antes de mover.';
+    }
+  } };
 }

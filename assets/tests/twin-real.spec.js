@@ -118,17 +118,20 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
 });
 
 test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo ACK físico', async ({ page, browser }) => {
+  await page.setViewportSize({ width: 393, height: 780 });
   const monitor = await browser.newPage();
   const unit = '/plataforma/vehiculos/1';
   const permit = 'p'.repeat(43);
   const sockets = [];
   const posts = [];
+  const renewedAt = [];
   const commandCatalog = catalog.map(row => ({ ...row, id_vehiculo: 1 }));
   const timestamp = () => new Date().toISOString();
   const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null, timestamp: null, estado: null };
   async function open(tab, observing) {
-    await tab.route(base + '/**', async route => {
+    await tab.context().route(base + '/**', async route => {
       const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/voice/lab/health') return route.fallback();
       const result = {
         '/': { status: 'ok', service: 'FastAPI', environment: 'development' },
         '/health/database': { status: 'ok', database: 'available' },
@@ -149,6 +152,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       if (pathname === unit + '/armado') {
         expect(observing).toBe(false);
         if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
+        if (route.request().postDataJSON().permiso_control) renewedAt.push(Date.now());
         return route.fulfill({ json: { permiso_control: permit } });
       }
       if (pathname === unit + '/movimientos') {
@@ -182,9 +186,38 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await open(monitor, true);
     await open(page, false);
     await expect(page.getByRole('button', { name: 'Iniciar registro' })).toBeDisabled();
-    await page.getByLabel('Modo del gemelo', { exact: true }).selectOption('physical');
-    await page.getByRole('button', { name: 'Habilitar control físico' }).click();
+    const mode = page.getByLabel('Modo del gemelo', { exact: true });
+    const arm = page.getByRole('button', { name: 'Habilitar control físico' });
+    const stop = page.locator('#stop');
+    await expect(mode).toBeInViewport();
+    await mode.selectOption('physical');
+    await expect(arm).toBeInViewport();
+    await expect(stop).toBeInViewport();
+    const heartbeat = page.waitForEvent('worker');
+    await arm.click();
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    await heartbeat;
+    await expect.poll(() => renewedAt.length).toBeGreaterThan(0);
+    const [from, to] = await page.evaluate(() => {
+      const start = Date.now();
+      while (Date.now() - start < 1350) { /* synchronous inference stall */ }
+      return [start, Date.now()];
+    });
+    await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
+    let releaseHealth;
+    await page.route('**/voice/lab/health', async route => {
+      await new Promise(resolve => { releaseHealth = resolve; });
+      await route.fulfill({ json: { status: 'ok', providers: { groq: { configurado: true } } } });
+    });
+    const modality = page.getByLabel('Modalidad', { exact: true });
+    await modality.selectOption('voice');
+    await expect(page.locator('[data-voice-health]')).toContainText('Comprobando');
+    const due = renewedAt.length;
+    await expect.poll(() => renewedAt.length).toBeGreaterThan(due);
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    releaseHealth();
+    await expect(page.locator('[data-record]')).toBeEnabled();
+    await modality.selectOption('manual');
     await expect(page.getByText('RC-IOT-001 · Unidad 1')).toBeVisible();
     const route = page.getByLabel('Recorrido guardado', { exact: true });
     await expect(route).toContainText('DEMO RC - Prueba 4.3');
@@ -209,6 +242,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await page.keyboard.up('ArrowUp');
     await expect.poll(() => posts.length).toBe(2);
     expect(posts[1].id_comando).toBe(87);
+    sockets.at(-1).close();
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control desarmado');
   } finally {
     await monitor.close();
   }

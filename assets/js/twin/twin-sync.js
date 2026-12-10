@@ -1,5 +1,6 @@
 import { movementMatches } from '../controllers/CommandService.js';
 import { Command } from '../models/Command.js';
+import { maintainLease } from '../services/physical-heartbeat.js';
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits } from './twin-motion.js';
 
 const FRESH_MS = 30000;
@@ -37,7 +38,8 @@ function catalogFor(rows, vehicleId) {
 // One lifetime per selected remote mode. No write is retried.
 export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange, onPose,
   onStop, physicalBuyer = false, controlMode = physicalBuyer ? 'physical' : 'logical',
-  localClock = false, now = Date.now, elapsed = () => performance.now() }) {
+  localClock = false, now = Date.now, elapsed = () => performance.now(),
+  heartbeat = (...args) => maintainLease(api, ...args), voiceHealth = options => api.getVoiceHealth(options) }) {
   const scope = new AbortController();
   const options = { signal: scope.signal };
   const state = { ws: 'connecting', ready: false, armed: false, dispatch: null,
@@ -53,7 +55,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let stopPending = false;
   let priorityStop = false;
   let lease;
-  let leaseTimer;
+  let closeHeartbeat;
   let armAttempt = 0;
   let claiming = false;
   let leaving;
@@ -70,6 +72,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   const receipts = new Map();
   const acknowledged = new Set();
   const evidenceOrder = new Map();
+  let physicalOrder = 0;
+  let appliedOrder = 0;
 
   function publish(phase) {
     if (scope.signal.aborted) return;
@@ -97,6 +101,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     claiming = true;
     publish('Solicitando turno físico al servidor.');
     try {
+      const grantedSince = Date.now();
       const granted = (await api.maintainPhysicalControl()).permiso_control;
       if (attempt !== armAttempt || scope.signal.aborted || !sessionValid() ||
           state.ws !== 'connected' || !physicalReady(state.dispatch)) {
@@ -104,11 +109,14 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         return false;
       }
       lease = granted;
+      closeHeartbeat = heartbeat(granted, grantedSince, reason => {
+        if (lease === granted) stop({ disarm: true, reason: reason + ' Control desarmado.' });
+      }, { ownerAlive: () => lease === granted && state.ws === 'connected' && sessionValid() });
       state.armed = true;
-      leaseTimer = setTimeout(renew, 900);
       publish('Control físico habilitado. Las órdenes se envían al dispositivo.');
       return true;
     } catch {
+      if (lease) releaseLease();
       publish('El turno físico no está disponible.');
       return false;
     } finally {
@@ -117,21 +125,10 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     }
   }
 
-  async function renew() {
-    const current = lease;
-    if (!current) return;
-    try {
-      const data = await api.maintainPhysicalControl(current);
-      if (data.permiso_control !== current) throw Error('Cambió el permiso físico.');
-      if (lease === current) leaseTimer = setTimeout(renew, 900);
-    } catch {
-      if (lease === current) stop({ disarm: true, reason: 'Turno físico perdido. STOP y desarme.' });
-    }
-  }
-
   function releaseLease() {
     armAttempt += 1;
-    clearTimeout(leaseTimer);
+    closeHeartbeat?.();
+    closeHeartbeat = undefined;
     const previous = lease;
     lease = undefined;
     if (previous) void api.releasePhysicalControl(previous).catch(() => {});
@@ -144,7 +141,9 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     latestRequest = waiting = undefined;
     // A planned start only accepts its events once its POST has actually started.
     if (demo) demo.acceptEvents = false;
-    receipts.clear();
+    for (const [id, record] of receipts) {
+      if (record.codigo !== 0) receipts.delete(id);
+    }
     clearTimeout(deadline);
     clearTimeout(proofDeadline);
   }
@@ -258,7 +257,11 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (first) history();
     })().catch(error => {
       if (version === connection && !scope.signal.aborted) {
-        unsafe('Permisos o estado sin verificar. Control suspendido.', [401, 403, 404].includes(error.status));
+        const accessLost = !sessionValid() || [401, 403, 404].includes(error.status);
+        // The authenticated renewal verifies the turn while a status request has a transient failure.
+        if (lease && !accessLost && ['network', 'timeout'].includes(error.kind)) {
+          publish('El turno sigue bajo supervisión. Consulta de estado pendiente.');
+        } else unsafe('Permisos o estado sin verificar. Control suspendido.', accessLost);
       }
     }).finally(() => { if (reconciling === slot) reconciling = undefined; });
   }
@@ -340,10 +343,11 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     state.events = [event, ...state.events].slice(0, 10);
     if (evidence) {
       const record = receipts.get(event.id_movimiento);
-      if (record && record.codigo === event.codigo &&
+      if (record && record.codigo === event.codigo && record.order > appliedOrder &&
           Date.now() - record.received <= 5000 && (event.codigo === 0 || !stopPending)) {
         if (event.tipo_evento === 'ack_dispositivo') {
           receipts.delete(event.id_movimiento);
+          appliedOrder = record.order;
           acknowledged.add(event.id_movimiento);
           if (acknowledged.size > 128) acknowledged.delete(acknowledged.values().next().value);
           animate({ ...record, timestamp: event.timestamp, duracion_ms: event.duracion_ms },
@@ -355,8 +359,13 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       return;
     }
     if (event.fisico && ['movimiento', 'demo_movimiento'].includes(event.tipo_evento)) {
-      if (event.codigo === 0 || (!stopPending && !(retired.get(event.id_comando) > elapsed()))) {
-        receipts.set(event.id_evento, { ...event, received: Date.now() });
+      if (event.codigo === 0 || !stopPending) {
+        const order = ++physicalOrder;
+        if (event.codigo === 0) {
+          receipts.clear();
+          appliedOrder = order - 1;
+        }
+        receipts.set(event.id_evento, { ...event, received: Date.now(), order });
         if (receipts.size > 32) receipts.delete(receipts.keys().next().value);
       }
     }
@@ -407,7 +416,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   async function write(ticket) {
     let attempted = false;
     try {
-      const dispatch = ticket.physicalStop ? state.dispatch : await api.getDispatch(options);
+      const dispatch = ticket.physicalStop || lease ? state.dispatch : await api.getDispatch(options);
       if (scope.signal.aborted) return;
       if (!ticket.physicalStop) setDispatch(dispatch);
       const permit = ticket.physicalStop || (physicalReady(dispatch) && lease);
@@ -434,7 +443,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         mayNeedStop = mayNeedStop || Boolean(ticket.demoId) ||
           (ticket.command && isTwinDirection(ticket.command.code));
         if (mayNeedStop) stopRecorded = false;
-        if (ticket.command && isTwinDirection(ticket.command.code)) {
+        if (ticket.command && isTwinDirection(ticket.command.code) && !permit) {
           clearTimeout(deadline);
           deadline = setTimeout(() => stop({ reason: 'Plazo vencido. STOP local y solicitud de DETENER.' }), remaining);
         }
@@ -538,7 +547,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
 
   const socket = connect({ onState: socketState, onEvent: eventReceived, signal: options.signal });
   async function groq() {
-    try { state.groq = (await api.getVoiceHealth(options)).providers.groq; }
+    try { state.groq = (await voiceHealth(options)).providers.groq; }
     catch { state.groq = null; }
     publish();
   }

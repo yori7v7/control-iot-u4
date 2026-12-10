@@ -126,7 +126,9 @@ export function createTwinMotion(model, {
     now = timestamp;
     if (now - from > limits.interruptGapMs) {
       // A long gap never replays a pending command or advances its pose.
-      if (order || hornUntil > from) cancel('interrumpido');
+      if (order?.confirmed) {
+        if (now >= order.until) cancel('vencido');
+      } else if (order || hornUntil > from) cancel('interrumpido');
       return snapshot();
     }
     if (order) {
@@ -159,14 +161,14 @@ export function createTwinMotion(model, {
       lastCode = 0;
       return snapshot();
     }
-    const { durationMs = limits.defaultDurationMs } = options ?? {};
+    const { durationMs = limits.defaultDurationMs, confirmed = false } = options ?? {};
     const directional = isTwinDirection(code);
     if (directional && (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs ||
       durationMs > maxDurationMs)) throw new RangeError('Duración de movimiento fuera de rango');
 
     advance();
     if (code === 64 && order?.kind === 'demostracion') return snapshot();
-    if (directional) order = makeOrder([[code, durationMs]], now);
+    if (directional) order = { ...makeOrder([[code, durationMs]], now), confirmed };
     if (code === 64) order = makeOrder(demoSteps, now, 'demostracion');
     if (code === 16) lights = !lights;
     if (code === 32) fast = !fast;

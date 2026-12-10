@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { textProposal } from '../js/modalities/source/voice/proposal.js';
-import { createVoiceService } from '../js/modalities/source/voice/service.js';
 import phrases from '../js/modalities/source/voice/phrases.js';
 
 const orders = [
@@ -12,6 +11,28 @@ const orders = [
   ['Recula por 700 milisegundos a mano izquierda', 6, 700],
   ['Échate para atrás durante un segundo y medio a tu derecha', 10, 1500],
 ];
+
+test('Voz comparte el diagnóstico pendiente y reutiliza la respuesta vigente', async () => {
+  let calls = 0;
+  let complete;
+  const service = createVoiceService({ providerBase: 'https://example.test/voice', local: false,
+    fetchImpl: () => {
+      calls++;
+      return new Promise(resolve => { complete = resolve; });
+    },
+  });
+  const aborted = new AbortController();
+  const cancelled = service.health(aborted.signal);
+  const reading = service.health();
+  aborted.abort();
+  complete(Response.json({ status: 'ok', providers: { groq: {
+    configurado: true, conectividad: 'respuesta_observada',
+  } } }));
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.deepEqual(await reading, { configured: true, connectivity: 'respuesta_observada' });
+  assert.deepEqual(await service.health(), await reading);
+  assert.equal(calls, 1);
+});
 test('conserva sintaxis compuesta, mueve un complemento de tiempo y prueba ambos modos', () => {
   for (const [text, code, duration] of orders) {
     assert.deepEqual(textProposal(text, phrases, 'extendido'), {
@@ -81,3 +102,4 @@ test('distingue configuración y conectividad observada, exige autorización y c
   status = 200;
   await assert.rejects(service.interpret(clip, 'comprador-fixture', signal, 'academico'), /respuesta no válida/);
 });
+import { createVoiceService } from '../js/modalities/source/voice/service.js';

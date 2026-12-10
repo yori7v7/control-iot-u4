@@ -9,19 +9,21 @@
 .twin-active .connectivity { grid-template-columns: auto minmax(0, 1fr); }
 .twin-console { min-width: 0; }
 .twin-console-head {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: .55rem;
   margin-bottom: .75rem;
 }
 .twin-console-head h2 { font-size: clamp(1.28rem, 2.6vw, 2.1rem); line-height: 1.05; letter-spacing: -.035em; margin: 0; }
 .twin-console-head p { margin: .27rem 0 0; color: var(--muted); font-size: .76rem; }
-.twin-console-head .twin-mode { display: grid; gap: .2rem; justify-items: end; text-align: right; margin: 0; }
-.twin-mode span { color: var(--muted); font-size: .73rem; }
-.twin-mode select { width: auto; max-width: 100%; }
+.twin-console-head .twin-mode { display: grid; gap: .15rem; min-width: 0; }
+.twin-mode :is(label, span) { color: var(--muted); font-size: .73rem; }
+.twin-mode select { width: 100%; min-height: 44px; }
+.twin-mode-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.twin-mode-actions .btn { min-height: 44px; }
+.platform43.twin-active .twin-mode-actions #stop:not([hidden]) { display: inline-flex; position: static; }
 .twin-real-status { display: grid; gap: .35rem; padding: .5rem 0; border-bottom: 1px solid var(--edge); }
-.twin-real-status button { justify-self: start; }
 .twin-real-status :is(p, dl), .twin-remote-history :is(h3, p) { margin: 0; }
 .twin-real-status dl { display: flex; gap: .4rem 1rem; flex-wrap: wrap; font-size: .73rem; }
 .twin-real-status dt, .twin-remote-history p { color: var(--muted); }
@@ -143,6 +145,17 @@
 .twin-console .extra-buttons .btn { flex-direction: column; min-width: 0; min-height: 44px; padding: .2rem; font-size: .7rem; }
 
 @media (max-width: 880px) {
+  .twin-console-head {
+    position: sticky;
+    z-index: 3;
+    inset-block-start: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(9rem, auto);
+    padding-block: .35rem;
+    background: var(--ink);
+    border-bottom: 1px solid var(--edge);
+  }
+  .twin-mode-actions { grid-column: 1 / -1; }
+  .twin-mode-actions #stop { margin-inline-start: auto; }
   .twin-console-grid { grid-template-columns: minmax(0, 1fr); gap: .55rem; }
   .twin-canvas-card { height: clamp(17rem, 51dvh, 35rem); }
   .twin-console .drive-panel { --dial: clamp(116px, 31vw, 166px); }

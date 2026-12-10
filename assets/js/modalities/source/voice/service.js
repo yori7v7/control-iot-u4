@@ -23,17 +23,31 @@ const errors = Object.freeze({
 });
 
 export function createVoiceService({ providerBase, local, fetchImpl = globalThis.fetch }) {
-  const healthTimeoutMs = local ? 3000 : 18000;
+  const healthTimeoutMs = local ? 3000 : 8000;
+  let lastCheck;
+  let pendingCheck;
+
+  async function checkHealth() {
+    const response = await fetchImpl(providerBase + '/health', {
+      credentials: 'omit', cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.timeout(healthTimeoutMs),
+    });
+    if (!response.ok) return { configured: false };
+    const { status, providers } = await response.json();
+    const value = { configured: status === 'ok' && providers?.groq?.configurado === true,
+      connectivity: providers?.groq?.conectividad };
+    if (value.configured) lastCheck = { value, until: Date.now() + 30000 };
+    return value;
+  }
+
   return {
     async health(signal) {
-      const response = await fetchImpl(providerBase + '/health', {
-        credentials: 'omit', cache: 'no-store', redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(healthTimeoutMs)]),
-      });
-      if (!response.ok) return { configured: false };
-      const { status, providers } = await response.json();
-      return { configured: status === 'ok' && providers?.groq?.configurado === true,
-        connectivity: providers?.groq?.conectividad };
+      signal?.throwIfAborted();
+      if (lastCheck?.until > Date.now()) return lastCheck.value;
+      pendingCheck ??= checkHealth().finally(() => { pendingCheck = undefined; });
+      const result = await pendingCheck;
+      signal?.throwIfAborted();
+      return result;
     },
     async interpret(blob, token, signal, mode) {
       if (!local && !token) throw new Error('Inicia sesión como comprador para usar la IA.');

@@ -30,6 +30,19 @@ function near(actual, expected, tolerance = 1e-12) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `Esperado ${expected}, obtenido ${actual}`);
 }
 
+test('una orden con ACK conserva el plazo tras un fotograma tardío sin recuperar distancia', () => {
+  const { motor, model, tick } = setup();
+  motor.dispatch(1, { durationMs: 5000, confirmed: true });
+  assert.equal(tick(1000).remainingMs, 4000);
+  near(model.position.z, 0);
+  tick(50);
+  assert.ok(model.position.z > 0);
+  assert.equal(tick(3950).state, 'vencido');
+  motor.dispatch(1, { durationMs: 5000, confirmed: true });
+  motor.dispatch(0);
+  assert.equal(tick(1000).state, 'detenido');
+});
+
 const directionCases = [
   [1, 0, 1, 0], [2, 0, -1, 0], [4, 0, 0, 1], [8, 0, 0, -1],
   [5, 1, 1, 1], [9, -1, 1, -1], [6, 1, -1, -1], [10, -1, -1, 1],

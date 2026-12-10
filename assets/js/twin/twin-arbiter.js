@@ -1,6 +1,6 @@
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 
-export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real = () => null }) {
+export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real = () => null, inputEnabled = () => true }) {
   let current;
   let epoch = 0;
   let blocked = false;
@@ -47,7 +47,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
     current = source;
     const alive = () => current === source && !scope.signal.aborted;
     function submit(held, code, { ticket = epoch, durationMs, rearm = true } = {}) {
-      if (!alive() || ticket !== epoch || !Number.isInteger(code) || !Object.hasOwn(TWIN_COMMANDS, code)) return false;
+      if (!alive() || !inputEnabled() || ticket !== epoch || !Number.isInteger(code) || !Object.hasOwn(TWIN_COMMANDS, code)) return false;
       if (held && (!isTwinDirection(code) || source.heldDirection === code)) return false;
       if (code === 0) {
         const state = motion.snapshot();
@@ -74,6 +74,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
     source.adapter = activate({
       signal: scope.signal,
       alive,
+      enabled: inputEnabled,
       ticket: () => epoch,
       send: (code, options) => submit(false, code, options),
       holdDirection: code => submit(true, code),

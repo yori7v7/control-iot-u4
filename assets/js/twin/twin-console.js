@@ -4,10 +4,11 @@ import { ConnectionIndicators } from '../ui/ConnectionIndicators.js';
 import { ApiClient } from '../services/ApiClient.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WebSocketClient } from '../services/WebSocketClient.js';
+import { startBrowserHeartbeat } from '../services/physical-heartbeat.js';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { mountGestures } from '../modalities/gestures.js';
 import { mountSensors } from '../modalities/sensors.js';
-import { mountVoice } from '../modalities/voice.js';
+import { mountVoice, remoteVoiceHealth } from '../modalities/voice.js';
 import { createForkliftModel } from './twin-model.js';
 import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 import { createTwinRenderer } from './twin-renderer.js';
@@ -40,6 +41,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const section = id('twin-console-template').content.firstElementChild.cloneNode(true);
   const select = selector => section.querySelector(selector);
   const stop = id('stop');
+  const stopPosition = document.createComment('parada del panel');
+  stop.before(stopPosition);
+  select('.twin-mode-actions').append(stop);
   const manual = id('joystick').closest('.drive-panel');
   const oldPosition = document.createComment('control manual');
   manual.before(oldPosition);
@@ -61,6 +65,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const operation = select('#twin-operation');
   const remoteMode = () => operation.value !== 'demo';
   const physicalMode = () => operation.value === 'physical';
+  const retainGestures = () => physicalMode() && input.value === 'gestures';
   const arm = select('[data-arm-real]');
   const inputs = select('.twin-inputs');
   const realDemos = select('[data-real-demo]');
@@ -131,6 +136,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const arbiter = createTwinArbiter({
     motion,
     real: () => real,
+    inputEnabled: () => !remoteMode() || Boolean(real?.armed()),
     onChange: render,
     onCommand(code, source) {
       lastCommand = code === null ? 'Recorrido de práctica' : commandLabel(code);
@@ -173,7 +179,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     for (const panel of panels) panel.hidden = panel.dataset.twinPanel !== mode;
     section.dataset.modality = mode;
     if (!ready || activeView !== 'control' || document.hidden ||
-        (remoteMode() && !real?.armed())) return;
+        (remoteMode() && !real?.armed() && !retainGestures())) return;
     const panel = panels.find(item => item.dataset.twinPanel === mode);
     arbiter.select(mode, source => mode === 'manual' ? manualMode(source)
       : controls[mode](panel, source, wake, { voiceToken }));
@@ -192,13 +198,19 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     select('[data-real-access]').hidden = !remote || Boolean(realState);
     select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
     localHistory.hidden = remote || !monitoring;
-    inputs.hidden = monitoring || (remote && !realState?.armed);
+    inputs.hidden = monitoring;
+    for (const panel of panels) {
+      panel.hidden = panel.dataset.twinPanel !== input.value ||
+        (remote && !realState?.armed && !retainGestures());
+    }
     select('[data-saved-route]').hidden = !remote || !realState?.demos.length;
     program.hidden = remote && !realState?.demos.length;
     text(program, !remote ? 'Simular recorrido' : physical ? 'Ejecutar recorrido en el vehículo' : 'Registrar recorrido');
     select('[data-propose]').hidden = remote;
     select('[data-transcript]').readOnly = remote;
-    arm.hidden = monitoring;
+    arm.hidden = monitoring || !remote;
+    stop.hidden = monitoring;
+    stop.disabled = false;
     arm.disabled = !ready || (!realState?.armed && !real?.canArm());
     text(arm, physical
       ? (realState?.armed ? 'Desarmar control físico' : 'Habilitar control físico')
@@ -263,7 +275,10 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     }
     updateRouteNote();
     showOperation();
-    if (wasArmed && !state.armed) arbiter.release({ remote: false });
+    if (wasArmed && !state.armed) {
+      if (retainGestures()) arbiter.stop({ remote: false, record: false });
+      else arbiter.release({ remote: false });
+    }
     if (state.armed && !wasArmed) selectMode();
     if (state.armed && input.value === 'manual') renderManual();
     render(motion.snapshot());
@@ -305,6 +320,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
       vehicleId: session.vehicleId, api, sessionValid: session.sessionValid,
       physicalBuyer: session.vehicleId === 1 && session.role === 'usuario',
       controlMode: operation.value,
+      heartbeat: (permit, since, lost, { ownerAlive }) => startBrowserHeartbeat(
+        { baseUrl: session.baseUrl, vehicleId: session.vehicleId, session: session.token },
+        permit, since, lost, ownerAlive,
+      ),
+      voiceHealth: remoteVoiceHealth,
       localClock: socketUrl.protocol === 'ws:',
       connect: ({ signal: socketSignal, ...callbacks }) => new WebSocketClient({
         ...callbacks, url: socketUrl.href, vehicleId: session.vehicleId, expectedProtocol: 'iot43',
@@ -321,7 +341,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
         lastCommand = commandLabel(code);
         const shortStep = event.tipo_evento === 'demo_movimiento' && opts.durationMs > 0 &&
           opts.durationMs < TWIN_MOTION_LIMITS.minDurationMs && isTwinDirection(code);
-        render(shortStep ? motion.playProgram([[code, opts.durationMs]]) : motion.dispatch(code, opts));
+        render(shortStep ? motion.playProgram([[code, opts.durationMs]]) :
+          motion.dispatch(code, { ...opts, confirmed: event.fisico === true }));
       },
     });
     realHealth = new ConnectionService({ api,
@@ -430,7 +451,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }, options);
   stop.addEventListener('click', () => arbiter.stop({ forceRemote: true }), options);
   select('[data-full-stop]').addEventListener('click', () => arbiter.stop({ forceRemote: true }), options);
-  input.addEventListener('change', selectMode, options);
+  input.addEventListener('change', () => { arbiter.release(); selectMode(); showOperation(); }, options);
   operation.addEventListener('change', async () => {
     const next = operation.value;
     if (next === selectedOperation) return;
@@ -488,6 +509,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     });
     for (const geometry of geometries) geometry.dispose();
     for (const material of materials) material.dispose();
+    stopPosition.replaceWith(stop);
     oldPosition.replaceWith(manual);
     section.remove();
     id('twin-control-host').hidden = id('twin-monitor-host').hidden = true;

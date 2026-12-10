@@ -243,13 +243,16 @@
           <p>HJ2025-1D <span aria-hidden="true">·</span> <span data-twin-unit>RC-IOT-001</span></p>
         </div>
         <div class="twin-mode">
-          <label for="twin-operation" class="visually-hidden">Modo del gemelo</label>
+          <label for="twin-operation">Modo del gemelo</label>
           <select id="twin-operation" class="form-select form-select-sm">
             <option value="demo">Simulación</option>
             <option value="logical">Registro lógico</option>
             <option value="physical">Control físico</option>
           </select>
-          <span data-arm-status>Solo en pantalla</span>
+          <span data-arm-status role="status">Solo en pantalla</span>
+        </div>
+        <div class="twin-mode-actions">
+          <button class="btn btn-outline-panel" type="button" data-arm-real hidden disabled>Iniciar registro</button>
         </div>
       </header>
       <div class="twin-console-grid">
@@ -275,7 +278,6 @@
         </section>
         <div class="twin-dock">
           <section class="twin-real-status" aria-label="Estado de la unidad" hidden>
-            <button class="btn btn-outline-panel" type="button" data-arm-real disabled>Iniciar registro</button>
             <p data-real-status role="status"></p>
             <dl>
               <div><dt>Dispositivo</dt><dd data-real-device>Sin verificar</dd></div>
