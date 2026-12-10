@@ -10,7 +10,8 @@ import { isTwinDirection } from '../twin/twin-motion.js';
 
 const unsafeTracking = new Set(['lost', 'ambiguous', 'conflict']);
 
-export function mountGestures(panel, source, wake, { CameraInput = Camera, Tracker = HandTracker } = {}) {
+export function mountGestures(panel, source, wake, { CameraInput = Camera, Tracker = HandTracker,
+  physical = () => false } = {}) {
   const video = panel.querySelector('video');
   const viewport = video.parentElement;
   const canvas = viewport.querySelector('canvas');
@@ -35,6 +36,9 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   let identityBlocked = false;
   let neutralFrame = false;
   let awaitingNeutral = false;
+  let wasArmed = false;
+  let awaitingStop = false;
+  let trackingBlocked = false;
   const flip = () => displayFlipsCamera(mirrorView.checked, mirrored.checked);
   const controller = new CommandController({
     onNotice(event) {
@@ -58,7 +62,9 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
           calibrating = false;
           progress.hidden = true;
           controller.start();
-          status.textContent = 'Calibración lista. Muestra ambas manos.';
+          status.textContent = physical() && !source.enabled()
+            ? 'Calibración lista. Habilita el control físico y muestra ambos puños.'
+            : 'Calibración lista. Muestra ambas manos.';
         } else {
           const info = calibration.status;
           const hint = `Paso ${info.step + 1}/${info.total}. ${STEPS[info.step]} ${info.message}`;
@@ -87,23 +93,49 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
         aspect, calibration: calibration.result, previous, previousPreview,
         retainLights: strictLightAt !== null && now - strictLightAt <= CONFIG.lightsHoldMs,
       });
-      if (!source.enabled()) return;
+      if (!source.enabled()) {
+        wasArmed = false;
+        status.textContent = 'Calibración lista. Habilita el control físico y muestra ambos puños.';
+        return;
+      }
+      if (!wasArmed && physical()) awaitingNeutral = true;
+      wasArmed = true;
+      const fists = result.kind === 'stop';
       if (awaitingNeutral) {
-        if (result.kind !== 'stop') return;
+        if (!fists) {
+          status.textContent = 'Calibración lista. Muestra ambos puños antes de mover.';
+          return;
+        }
         awaitingNeutral = false;
         controller.start();
       }
+      if (source.stopping()) {
+        if (!awaitingStop) {
+          controller.start();
+          previous = previousPreview = strictLightAt = null;
+        }
+        if (fists && !neutralFrame) source.send(0);
+        neutralFrame = fists;
+        awaitingStop = true;
+        status.textContent = 'DETENER pendiente de confirmación. La calibración sigue lista.';
+        return;
+      }
+      awaitingStop = false;
       if (result.code !== 16) strictLightAt = null;
       else if (result.evidence !== 'compatible') strictLightAt = now;
       if (stalledSince !== undefined) result.since = stalledSince;
-      neutralFrame = result.kind === 'stop';
-      if (unsafeTracking.has(result.kind) || (result.kind === 'auxiliary' && previous !== null)) {
+      neutralFrame = fists;
+      const unsafe = unsafeTracking.has(result.kind);
+      if ((unsafe && !trackingBlocked) || (result.kind === 'auxiliary' && previous !== null)) {
         source.send(0, { rearm: false });
       }
+      trackingBlocked = unsafe;
       controller.update(result, now, { frame, stalled: stalledSince !== undefined });
       previous = result.kind === 'direction' ? result.code : null;
       previousPreview = result.rightCode;
-      const hint = result.kind === 'conflict'
+      const hint = fists
+        ? 'DETENER. Abre la mano derecha para dar una nueva dirección.'
+        : result.kind === 'conflict'
         ? result.reason
         : result.kind === 'lost'
         ? 'Calibración lista. Mantén ambas manos en el cuadro.'
@@ -115,7 +147,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
   function close(message = 'Activa la cámara y calibra ambas manos.', notify = true) {
     if (notify && (enabled || starting)) source.send(0);
     enabled = starting = calibrating = false;
-    awaitingNeutral = false;
+    awaitingNeutral = wasArmed = awaitingStop = trackingBlocked = false;
     tracker.stop();
     camera.stop();
     controller.close();
@@ -158,6 +190,7 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
     controller.close();
     calibration.reset({ sourceMirrored: mirrored.checked });
     identityBlocked = false;
+    trackingBlocked = false;
     previous = previousPreview = strictLightAt = null;
     calibrating = true;
     progress.hidden = false;

@@ -186,7 +186,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
         (remoteMode() && !real?.armed() && !retainGestures())) return;
     const panel = panels.find(item => item.dataset.twinPanel === mode);
     arbiter.select(mode, source => mode === 'manual' ? manualMode(source)
-      : controls[mode](panel, source, wake, { voiceToken }));
+      : controls[mode](panel, source, wake, { voiceToken, physical: physicalMode }));
     stop.disabled = false;
   }
 
@@ -341,7 +341,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
       onChange: renderReal,
       onStop: () => render(motion.dispatch(0)),
       onPose(code, opts, event) {
-        if (!ready || document.hidden) return;
+        if (!ready || (document.hidden && activeView !== 'monitoreo')) return;
         lastCommand = commandLabel(code);
         const shortStep = event.tipo_evento === 'demo_movimiento' && opts.durationMs > 0 &&
           opts.durationMs < TWIN_MOTION_LIMITS.minDurationMs && isTwinDirection(code);
@@ -447,7 +447,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }, options);
   window.addEventListener('pageshow', event => { if (event.persisted) selectMode(); }, options);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) suspend();
+    if (activeView === 'monitoreo') {
+      if (!document.hidden) wake();
+    } else if (document.hidden) suspend();
     else selectMode();
   }, options);
   document.addEventListener('keydown', event => {

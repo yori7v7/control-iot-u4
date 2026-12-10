@@ -1,4 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { FIST, INDEX, hand } from './twin-gesture-fixture.js';
+
+test.use({ launchOptions: {
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'],
+} });
 
 const base = 'http://127.0.0.1:8043';
 const path = '/plataforma/vehiculos/4';
@@ -124,11 +129,20 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
   const permit = 'p'.repeat(43);
   const sockets = [];
   const posts = [];
+  const registered = [];
   const renewedAt = [];
   let slowRenewals = false;
   let slowRenewalsCompleted = 0;
-  const commandCatalog = catalog.map(row => ({ ...row, id_vehiculo: 1 }));
+  const commandCatalog = [...catalog, { id_comando: 48, codigo: 8, nombre: 'DERECHA', activo: true, descripcion: null }]
+    .map(row => ({ ...row, id_vehiculo: 1 }));
   const timestamp = () => new Date().toISOString();
+  const share = event => { for (const socket of [sockets[0], sockets.at(-1)]) socket.send(JSON.stringify(event)); };
+  const sign = index => {
+    const record = registered[index];
+    share({ tipo_evento: 'ack_dispositivo', id_evento: record.id_evento + '-ack',
+      id_movimiento: record.id_evento, id_vehiculo: 1, codigo: record.codigo,
+      duracion_ms: posts[index].duracion_ms, timestamp: timestamp() });
+  };
   const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null, timestamp: null, estado: null };
   async function open(tab, observing) {
     await tab.context().route(base + '/**', async route => {
@@ -168,10 +182,11 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
         const body = route.request().postDataJSON();
         posts.push(body);
         const { codigo, nombre } = commandCatalog.find(command => command.id_comando === body.id_comando);
-        const event = { id_evento: (codigo === 0 ? 'a' : 'b').repeat(32), id_comando: body.id_comando,
+        const event = { id_evento: posts.length.toString(16).padStart(32, '0'), id_comando: body.id_comando,
           tipo_evento: 'movimiento', id_vehiculo: 1, codigo, comando: nombre,
           fisico: true, timestamp: timestamp(), conectado: false, origen: 'API' };
-        for (const socket of sockets) socket.send(JSON.stringify(event));
+        registered.push(event);
+        share(event);
         return route.fulfill({ json: { ...event, resultado: 'ok', fecha_actualizacion: event.timestamp } });
       }
       if (Object.hasOwn(result, pathname)) return route.fulfill({ json: result[pathname] });
@@ -190,7 +205,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     if (observing) await tab.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
   }
   try {
-    test.setTimeout(40000);
+    test.setTimeout(65000);
     await open(monitor, true);
     await open(page, false);
     await expect(page.getByRole('button', { name: 'Iniciar registro' })).toBeDisabled();
@@ -201,6 +216,36 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await mode.selectOption('physical');
     await expect(arm).toBeInViewport();
     await expect(stop).toBeInViewport();
+    const modality = page.getByLabel('Modalidad', { exact: true });
+    await page.route('**/vendor/mediapipe/vision_bundle.mjs', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `export const FilesetResolver = { forVisionTasks: async () => ({}) };
+        export const HandLandmarker = { createFromOptions: async () => ({
+          detectForVideo() {
+            const hands = window.hands || [];
+            return { landmarks: hands.map(h => h.landmarks), worldLandmarks: hands.map(h => h.world),
+              handedness: hands.map(h => [{ categoryName: h.label, score: h.score }]) };
+          }, close() {}
+        }) };`,
+    }));
+    await modality.selectOption('gestures');
+    await page.getByRole('button', { name: 'Activar cámara' }).click();
+    const video = page.locator('[data-twin-panel="gestures"] video');
+    await expect(video).toBeVisible();
+    const aspect = await video.evaluate(node => node.videoWidth / node.videoHeight);
+    const right = hand('Right', FIST, { aspect });
+    const left = hand('Left', FIST, { aspect });
+    const up = hand('Right', INDEX, { aspect });
+    const across = hand('Right', INDEX, { aspect, direction: 90 });
+    const gestureStatus = page.locator('[data-twin-panel="gestures"] [role="status"]');
+    const feed = hands => page.evaluate(value => { window.hands = value; }, hands);
+    await page.getByRole('button', { name: 'Calibrar manos' }).click();
+    for (const [index, pose] of [right, left, up, across].entries()) {
+      await feed([pose]);
+      if (index < 3) await expect(gestureStatus).toContainText(`Paso ${index + 2}/4`);
+    }
+    await expect(gestureStatus).toContainText('Calibración lista. Habilita');
+    expect(posts).toHaveLength(0);
     const heartbeat = page.waitForEvent('worker');
     await arm.click();
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
@@ -212,13 +257,40 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       return [start, Date.now()];
     });
     await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
+    await feed([left, right]);
+    await expect(gestureStatus).toContainText('DETENER');
+    await feed([left, up]);
+    await expect.poll(() => posts.map(item => item.id_comando)).toEqual([42]);
+    sign(0);
+    await feed([left, right]);
+    await expect.poll(() => posts.map(item => item.id_comando)).toEqual([42, 87]);
+    await feed([left, across]);
+    await expect(gestureStatus).toContainText('pendiente de confirmación');
+    expect(posts).toHaveLength(2);
+    sign(1);
+    await expect.poll(() => posts.map(item => item.id_comando)).toEqual([42, 87, 48]);
+    await monitor.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    sign(2);
+    await expect(page.locator('[data-twin-state]')).toHaveText('Derecha');
+    await monitor.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(monitor.locator('[data-twin-state]')).toHaveText('Derecha');
+    await feed([left]);
+    await expect.poll(() => posts.map(item => item.id_comando)).toEqual([42, 87, 48, 87]);
+    sign(3);
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    await expect(video).toBeVisible();
     slowRenewals = true;
     let releaseHealth;
     await page.route('**/voice/lab/health', async route => {
       await new Promise(resolve => { releaseHealth = resolve; });
       await route.fulfill({ json: { status: 'ok', providers: { groq: { configurado: true } } } });
     });
-    const modality = page.getByLabel('Modalidad', { exact: true });
     await modality.selectOption('voice');
     await expect(page.locator('[data-voice-health]')).toContainText('Comprobando');
     const due = renewedAt.length;
@@ -236,17 +308,15 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await expect(page.getByRole('button', { name: 'Ejecutar recorrido en el vehículo' })).toBeDisabled();
     await route.selectOption('1');
     await expect(page.getByRole('button', { name: 'Ejecutar recorrido en el vehículo' })).toBeEnabled();
-    expect(posts).toHaveLength(0);
+    expect(posts).toHaveLength(4);
     await page.locator('#joystick').focus();
     await page.keyboard.down('ArrowUp');
-    await expect.poll(() => posts.length).toBe(1);
-    expect(posts[0]).toMatchObject({ id_comando: 42, permiso_control: permit, modalidad: 'manual' });
-    expect(posts[0].duracion_ms).toBeLessThanOrEqual(5000);
+    await expect.poll(() => posts.length).toBe(5);
+    expect(posts[4]).toMatchObject({ id_comando: 42, permiso_control: permit, modalidad: 'manual' });
+    expect(posts[4].duracion_ms).toBeLessThanOrEqual(5000);
     await expect(monitor.locator('[data-real-events]')).toContainText('Avanzar');
-    await expect(monitor.locator('[data-twin-last]')).toHaveText('—');
-    const proof = { tipo_evento: 'ack_dispositivo', id_evento: 'ack-1', id_movimiento: 'b'.repeat(32), id_vehiculo: 1,
-      codigo: 1, duracion_ms: posts[0].duracion_ms, timestamp: timestamp() };
-    for (const socket of sockets) socket.send(JSON.stringify(proof));
+    await expect(monitor.locator('[data-twin-last]')).toHaveText('Detener');
+    sign(4);
     await expect(page.locator('[data-twin-last]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-twin-last]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-arm-status]')).toHaveText('Solo observación');
@@ -255,8 +325,9 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await expect(page.locator('[data-twin-state]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-twin-state]')).toHaveText('Avanzar');
     await page.keyboard.up('ArrowUp');
-    await expect.poll(() => posts.length).toBe(2);
-    expect(posts[1].id_comando).toBe(87);
+    await expect.poll(() => posts.length).toBe(6);
+    expect(posts[5].id_comando).toBe(87);
+    sign(5);
     sockets.at(-1).close();
     await expect(page.locator('[data-arm-status]')).toHaveText('Control desarmado');
   } finally {

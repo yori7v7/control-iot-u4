@@ -2,6 +2,7 @@ import { createForkliftModel } from './twin-model.js';
 import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
 import { createTwinRenderer } from './twin-renderer.js';
 import { formatCommandName } from '../ui/commandLabels.js';
+import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';
 
 const TIMED = TWIN_MOTION_LIMITS;
 const displayTime = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
@@ -14,7 +15,11 @@ export function mountTwinEmbed(host) {
   const front = model.getObjectByName('work-lamp-lens').material;
   const rear = model.getObjectByName('rear-lens').material;
   const seen = new Set();
-  const signed = new Map();
+  const physical = createTwinPhysicalEvents({ apply({ movement, remainingMs }) {
+    origin = 'Pose estimada · ACK';
+    if (isTwinDirection(movement.codigo) && remainingMs < TIMED.minDurationMs) stop();
+    else command(movement.codigo, remainingMs, origin, true);
+  } });
   let vehicle;
   let lastEvent = -Infinity;
   let origin = 'Simulación';
@@ -33,7 +38,7 @@ export function mountTwinEmbed(host) {
   }
 
   function command(code, durationMs, evidence, confirmed = false) {
-    if (!renderer || document.hidden || !Object.hasOwn(TWIN_COMMANDS, code)) return;
+    if (!renderer || (document.hidden && evidence === 'Simulación') || !Object.hasOwn(TWIN_COMMANDS, code)) return;
     if (isTwinDirection(code) && (!Number.isInteger(durationMs) || durationMs < TIMED.minDurationMs ||
         durationMs > TIMED.extendedDurationMs)) return;
     origin = evidence;
@@ -43,17 +48,17 @@ export function mountTwinEmbed(host) {
   }
 
   function stop() {
-    signed.clear();
     lastLabel = 'Detenido';
     paint(motion.dispatch(0));
     renderer?.invalidate();
   }
 
   function observe(event) {
-    if (document.hidden || !event || !Number.isInteger(event.id_vehiculo)) return;
+    if (!event || !Number.isInteger(event.id_vehiculo)) return;
     if (event.tipo_evento === 'estado_actual') {
       vehicle = event.id_vehiculo;
       seen.clear();
+      physical.reset();
       lastEvent = -Infinity;
       origin = 'Pose estimada';
       stop();
@@ -62,21 +67,17 @@ export function mountTwinEmbed(host) {
     if (vehicle !== event.id_vehiculo || typeof event.id_evento !== 'string' || seen.has(event.id_evento) ||
         !Object.hasOwn(TWIN_COMMANDS, event.codigo) || event.codigo === 64) return;
     const time = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(event.timestamp) ? event.timestamp : event.timestamp + 'Z');
+    if (isPhysicalEvidence(event) || isPhysicalMovement(event)) {
+      if (Math.abs(Date.now() - time) <= 30000) physical.accept(event, time);
+      return;
+    }
     if (!Number.isFinite(time) || time < lastEvent || Math.abs(Date.now() - time) > 30000) return;
-    if (!['movimiento', 'ack_dispositivo'].includes(event.tipo_evento)) return;
+    if (event.tipo_evento !== 'movimiento') return;
     seen.add(event.id_evento);
     if (seen.size > 128) seen.delete(seen.values().next().value);
-    if (event.tipo_evento === 'ack_dispositivo') {
-      if (signed.get(event.id_movimiento) !== event.codigo) return;
-      signed.delete(event.id_movimiento);
-      command(event.codigo, Math.floor(event.duracion_ms - Math.max(0, Date.now() - time)), 'Pose estimada · ACK', true);
-      lastEvent = time;
-    } else if (event.codigo === 0) {
+    if (event.codigo === 0) {
       lastEvent = time;
       stop();
-    } else if (event.fisico === true) {
-      signed.set(event.id_evento, event.codigo);
-      if (signed.size > 24) signed.delete(signed.keys().next().value);
     } else {
       lastEvent = time;
       if (isTwinDirection(event.codigo) && !Number.isInteger(event.duracion_ms)) {
@@ -97,13 +98,20 @@ export function mountTwinEmbed(host) {
   host.addEventListener('gemelo:simular', ({ detail }) => command(
     detail.code, detail.durationMs ?? TIMED.maxDurationMs, 'Simulación'));
   host.addEventListener('gemelo:evento', ({ detail }) => observe(detail));
-  host.addEventListener('gemelo:detener', stop);
+  function stopAndClear() {
+    physical.reset();
+    stop();
+  }
+  host.addEventListener('gemelo:detener', stopAndClear);
   host.querySelector('[data-twin-reset]').addEventListener('click', () => {
     renderer.setView('orbit');
     if (motion.resetPose()) renderer.invalidate();
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
-  window.addEventListener('pagehide', stop);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && origin === 'Simulación') stopAndClear();
+    else if (!document.hidden) renderer.invalidate();
+  });
+  window.addEventListener('pagehide', stopAndClear);
   paint(motion.snapshot());
 }
 

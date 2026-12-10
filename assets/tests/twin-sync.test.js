@@ -347,6 +347,7 @@ test('una orden propia sustituida no oculta el ACK de la misma dirección y STOP
     assert.deepEqual(tab.poses.map(([code, options]) => [code, options.durationMs]), [[5, 4980]]);
     tab.event(tab.movement(2, 12, { fisico: true, duracion_ms: 4980 }));
     tab.event(tab.movement(0, 13, { fisico: true, duracion_ms: 0 }));
+    tab.event({ ...ack, id_evento: 'stop-signed', id_movimiento: '0-13', codigo: 0, duracion_ms: 0, timestamp: date(15) });
     tab.event({ ...ack, id_evento: 'late', id_movimiento: '2-12', codigo: 2, timestamp: date(14) });
     assert.deepEqual(tab.poses.map(([code]) => code), [5, 0]);
   }
@@ -380,3 +381,75 @@ test('CONTROL y MONITOREO animan el ACK aun si la respuesta REST de CONTROL fall
   assert.equal(owner.stops(), stops);
   assert.equal(monitor.writes.length, 0);
 });
+
+for (const delayStopResponse of [false, true]) {
+  test(delayStopResponse ? 'un REST atrasado de STOP no corta la dirección siguiente'
+    : 'STOP conserva el turno si el ACK llega después del timeout REST', async t => {
+    const dispatch = { ...inhibited, estado: 'disponible_con_ack',
+      protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true };
+    const owner = fixture(t, { dispatch, physicalBuyer: true });
+    const monitor = fixture(t, { dispatch });
+    await owner.open();
+    await monitor.open();
+    await owner.sync.arm();
+    const evidence = (type, record, time, duration) => ({
+      tipo_evento: type, id_vehiculo: vehicle, id_movimiento: record.id_evento,
+      id_evento: record.id_evento + '-' + type, codigo: record.codigo,
+      timestamp: date(time), duracion_ms: duration,
+    });
+    const move = owner.movement(1, 2, { fisico: true });
+    const stopped = owner.movement(0, 11, { fisico: true });
+    const turn = owner.movement(5, 22, { fisico: true });
+    const forwardAck = evidence('ack_dispositivo', move, 4, 5000);
+    const stopAck = evidence('ack_dispositivo', stopped, 14, 0);
+    const turnAck = evidence('ack_dispositivo', turn, 24, 4200);
+    owner.sync.send(1, 5000, 'gestures');
+    await settle();
+    owner.event(move);
+    owner.event(forwardAck);
+    // The monitor misses the registered order and receives the ACK before dispatch.
+    monitor.event(forwardAck);
+    monitor.event(evidence('despachado', move, 3, 5000));
+    owner.respond(0, move);
+    await settle();
+    owner.sync.stop();
+    owner.sync.stop();
+    assert.equal(owner.sync.stopping(), true);
+    assert.equal(owner.sync.send(5, 5000, 'gestures'), false);
+    assert.equal(owner.writes.length, 2);
+    if (!delayStopResponse) {
+      owner.writes[1].reject(Object.assign(new Error('timeout'), { kind: 'timeout' }));
+      await settle();
+      assert.equal(owner.sync.armed(), true);
+      assert.equal(owner.sync.stopping(), true);
+    }
+    monitor.event(stopped);
+    owner.event(stopAck);
+    owner.event(evidence('despachado', stopped, 12, 0));
+    monitor.event(stopAck);
+    assert.equal(owner.sync.stopping(), true);
+    owner.event(stopped);
+    assert.equal(owner.sync.stopping(), false);
+    owner.sync.send(5, 5000, 'gestures');
+    await settle();
+    assert.equal(owner.writes.length, 3);
+    owner.event(turn);
+    owner.event(turnAck);
+    monitor.event(turnAck);
+    monitor.event(turn);
+    if (delayStopResponse) {
+      owner.writes[1].reject(Object.assign(new Error('timeout'), { kind: 'timeout' }));
+      await settle();
+      assert.equal(owner.sync.armed(), true);
+    }
+    for (const item of [owner, monitor]) {
+      item.event({ ...stopAck, id_evento: 'stop-duplicado' });
+      item.event({ ...forwardAck, id_evento: 'ack-obsoleto' });
+      assert.deepEqual(item.poses.map(([code, options]) => [code, options.durationMs]), [[1, 5000], [0, 0], [5, 4200]]);
+    }
+    assert.equal(monitor.writes.length, 0);
+    assert.deepEqual(owner.leases, ['adquirir']);
+    owner.respond(2, turn);
+    await settle();
+  });
+}

@@ -2,6 +2,12 @@
 
 La prueba se realiza con un operador frente al equipo, área despejada y acceso inmediato al corte de alimentación. El ESP8266 ya tiene el firmware y la credencial de la unidad 1. Q6 permanece bloqueada.
 
+## Cancelación de DEMO_ORIGINAL
+
+Con el despacho IoT inhibido, inmoviliza el chasis con las ruedas libres y usa los botones del mando original. Observa primero una ejecución completa y mide su duración. Repite la prueba pulsando CLAXON al inicio, a mitad y cerca del final de la secuencia. Registra si las ruedas se detienen, cuánto tardan y si la secuencia reaparece antes de completar su plazo natural. Comprueba también qué hace el vehículo si pierde la señal del mando. Mantén a mano el corte de alimentación del vehículo durante toda la prueba.
+
+La comprobación anterior determina el comportamiento del mando y del vehículo original. Un bloqueo físico de Q6 solo puede levantarse después de demostrar la cancelación en la cadena IoT, incluida la pérdida de sesión o de enlace. La simulación del comando 64 queda disponible en las cuatro aplicaciones.
+
 ## Actualización de duración
 
 El POST de movimientos ya admite modalidad y duración. La actualización valida el plazo con los límites instalados y publica la duración autorizada en el evento WSS de registro lógico. Los clientes antiguos todavía pueden registrar órdenes sin plazo. En ese caso MONITOREO muestra el evento. Para control físico, ambas ventanas usan la duración de la trama asociada al ACK firmado y muestran la pose estimada.

@@ -53,7 +53,7 @@ if (stableHtml.includes('id="twin-console-template"')) {
 }
 const shared = join(beta, 'compartido/v1.0.0');
 const sharedPaths = ['twin-embed', 'twin-model', 'twin-wheels', 'twin-mast',
-  'twin-geometry', 'twin-motion', 'twin-renderer'].map(name => 'assets/js/twin/' + name + '.js');
+  'twin-geometry', 'twin-motion', 'twin-renderer', 'twin-physical-events'].map(name => 'assets/js/twin/' + name + '.js');
 for (const path of [...sharedPaths, 'assets/js/ui/commandLabels.js', 'assets/css/twin-embed.css']) {
   await mkdir(dirname(join(shared, path)), { recursive: true });
   await cp(join(beta, path), join(shared, path));

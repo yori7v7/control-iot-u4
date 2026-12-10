@@ -77,6 +77,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
       signal: scope.signal,
       alive,
       enabled: inputEnabled,
+      stopping: () => real()?.stopping?.() === true,
       ticket: () => epoch,
       send: (code, options) => submit(false, code, options),
       holdDirection: code => submit(true, code),
