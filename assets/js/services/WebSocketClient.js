@@ -30,7 +30,8 @@ function isEvent(event, vehicleId) {
   }
   if (event.tipo_evento === 'movimiento') {
     return isEntityId(event.id_comando) && isName(event.comando) && isCode(event.codigo) &&
-      typeof event.conectado === 'boolean' && event.origen === 'API';
+      typeof event.conectado === 'boolean' && event.origen === 'API' &&
+      (event.duracion_ms === undefined || (isMilliseconds(event.duracion_ms) && event.duracion_ms <= 10000));
   }
   if (['despachado', 'ack_dispositivo'].includes(event.tipo_evento)) {
     return typeof event.id_movimiento === 'string' && /^[0-9a-f]{32}$/.test(event.id_movimiento) &&

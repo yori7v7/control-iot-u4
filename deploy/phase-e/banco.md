@@ -1,46 +1,40 @@
-# Fase E · Banco de la unidad 1
+# Fase E · Prueba integral de RC-IOT-001
 
-Mantén apagados el transmisor y el montacargas durante todo el banco. Alimenta únicamente el ESP8266 y el circuito 74HC595. El código 64 (Q6) queda fuera de estas pruebas.
+La prueba se realiza con un operador frente al equipo, área despejada y acceso inmediato al corte de alimentación. El ESP8266 ya tiene el firmware y la credencial de la unidad 1. Q6 permanece bloqueada.
 
-## Con el despacho inhibido
+## Actualización de duración
 
-1. Conecta el instrumento de medición a GND del 74HC595 y comprueba Q0–Q7. Reinicia el ESP8266 y espera el STOP firmado. Registra las salidas que quedaron en nivel bajo. El multímetro comprueba el estado estacionario. Para observar pulsos transitorios al arranque, usa un analizador lógico u osciloscopio.
-2. En **CONTROL**, entra como comprador y selecciona **RC-IOT-001 · Unidad 1** y **Control físico**. Confirma **ACK firmado · despacho inhibido** y el botón de habilitación desactivado.
-3. En **Terminal 1 de EC2 por RDP, Windows PowerShell como administrador**, copia el script de banco y ejecuta el preflight de solo lectura.
+El POST de movimientos ya admite modalidad y duración. La actualización valida el plazo con los límites instalados y publica la duración autorizada en el evento WSS de registro lógico. Los clientes antiguos todavía pueden registrar órdenes sin plazo. En ese caso MONITOREO muestra el evento. Para control físico, ambas ventanas usan la duración de la trama asociada al ACK firmado y muestran la pose estimada.
 
-~~~powershell
-$ErrorActionPreference = 'Stop'
-$repo = '\\tsclient\C\Users\alf13\Documents\control-iot-u4-5-4'
-$state = 'C:\ProgramData\VehiculoIoT\Cutover43'
-$bench = Join-Path $state 'incoming\phase-e\Set-BenchDispatch.ps1'
-Copy-Item -LiteralPath (Join-Path $repo 'deploy\phase-e\Set-BenchDispatch.ps1') -Destination $bench -Force
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bench -Operation Check
-~~~
-
-Comparte la medición y solicita autorización expresa para habilitar el despacho **solo en banco**. La verificación limita el despacho a la unidad 1 y comprueba el release E y la salud del servicio. El armado del comprador se realiza manualmente en CONTROL.
-
-## Con autorización de banco
-
-El operador debe permanecer junto al circuito con el transmisor y el montacargas apagados. En **Terminal 1 de EC2, con privilegios de administrador**, se usa el mismo script con la operación autorizada:
+El paquete de la laptop debe contener el instalador, el script de despacho y la copia de `duration/operations.py` con el parche aplicado. En EC2, el instalador comprueba el hash de la preimagen y guarda un respaldo antes de sustituir ese archivo.
 
 ~~~powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bench -Operation Enable -Approval 'BANCO-E-UNIDAD-1' -ZeroMeasured -OperatorOnSite
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instalador -Operation UpdateDuration
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $despacho -Operation Check
 ~~~
 
-En la **laptop**, abre CONTROL y MONITOREO en dos ventanas visibles. En ambas inicia sesión como comprador y selecciona la unidad 1 en **Control físico**. Confirma la reconexión y el STOP firmado del ESP8266 tras el reinicio del servicio. Habilita el control solo en CONTROL. MONITOREO permanece en observación.
+Para revertir, con el despacho inhibido, usa `-Operation RollbackDuration -BackupDirectory` con la ruta de respaldo que imprimió el instalador.
 
-| Prueba | Acción | Evidencia esperada |
-| --- | --- | --- |
-| Dirección y STOP | Mantén flecha arriba. Comprueba Q0 en alto. Suelta la tecla y pulsa DETENER si hace falta. | Q0–Q7 vuelven a nivel bajo. MONITOREO muestra el ACK de la dirección y el de STOP en la unidad 1. |
-| Resto de salidas | Prueba retroceso, izquierda y derecha por separado. Pulsa LUCES, VELOCIDAD y CLAXON de uno en uno. | Respectivamente suben Q1, Q2, Q3, Q4, Q5 y Q7. Los auxiliares duran hasta 300 ms, por lo que conviene registrar la señal. Q6 permanece en bajo. |
-| Vencimiento | Mantén flecha arriba durante más de 5 s. Después suelta la tecla. | La salida cae al vencer la orden y queda en cero mientras siga la pulsación vencida. Los 5 s corresponden al límite nominal desde la aplicación de la orden. |
-| Watchdog | Durante una nueva dirección sostenida, interrumpe el camino del ESP a AWS sin quitar el USB ni desconectar su asociación Wi-Fi. | El registrador muestra el retorno de Q0 a bajo. El plazo nominal del firmware es 1,05 s desde la última renovación válida. Registra también el tiempo medido desde el corte. |
-| Reconexión | Restablece la red y suelta todos los mandos. Espera el STOP firmado y observa el estado de armado. | Q0–Q7 permanecen en bajo. CONTROL requiere habilitación manual y una orden nueva. |
+## Terminal 1 · EC2 por RDP · Windows PowerShell como administrador
 
-Si alguna salida permanece en alto, corta la alimentación de control. Para cerrar el banco o revertir el permiso, vuelve a **Terminal 1 de EC2, como administrador**, y ejecuta:
+Con autorización expresa y el operador al lado del equipo, habilita el despacho de la unidad 1. Después del reinicio espera la reconexión WSS y el STOP firmado en COM4. El transmisor y el montacargas pueden permanecer apagados hasta que arranque esa comprobación.
 
 ~~~powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bench -Operation Inhibit
+$despacho = 'C:\ProgramData\VehiculoIoT\Cutover43\incoming\duration-e\Set-BenchDispatch.ps1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $despacho -Operation Enable -Approval 'PRUEBA-E-UNIDAD-1' -OperatorOnSite
 ~~~
 
-Presenta los resultados eléctricos antes de una prueba con transmisor y vehículo encendidos. La prueba física posterior se realiza con autorización separada, en área despejada y con corte de alimentación al alcance. Valida primero un avance breve y STOP, y confirma las mismas evidencias en CONTROL y MONITOREO de la unidad 1. El recorrido privado «DEMO RC - Prueba 4.3» tiene cuatro pasos y queda para después de aprobar órdenes individuales.
+## Laptop · comprador y COM4
+
+Abre dos ventanas visibles lado a lado con la misma cuenta del comprador y selecciona **RC-IOT-001 · Unidad 1** y **Control físico** en ambas. Deja MONITOREO en **Solo observación**. Arma solo CONTROL cuando el ESP muestre el STOP firmado y la interfaz muestre **ACK firmado**. Deja abierta la terminal del monitor serie para observar cualquier desconexión o reconexión.
+
+1. Enciende el transmisor y el vehículo. En el área despejada comprueba DETENER, un avance breve, STOP inmediato y el ACK en ambas ventanas.
+2. Con recorrido libre, mantén una dirección hasta que venza el plazo de cinco segundos. Comprueba que se detenga sin reiniciar mientras la entrada siga sostenida. Suelta antes de una nueva orden.
+3. Con margen para detener el montacargas, comienza un movimiento y corta el enlace del ESP8266 con AWS sin quitar su USB. Observa que se detenga y que la interfaz desarme. Restablece el enlace, espera STOP firmado y comprueba que permanece detenido hasta habilitarlo manualmente de nuevo. Registra el tiempo observado si dispones de una referencia medible.
+4. Comprueba las ocho direcciones, LUCES, VELOCIDAD y CLAXON. Usa las cuatro modalidades y observa cada orden y su ACK en las dos ventanas. Confirma el movimiento físico por observación directa. Prueba un recorrido guardado solo después de comprobar la parada. El comando físico 64 queda pendiente de un método de cancelación fiable.
+
+Si el montacargas continúa desplazándose tras STOP, corta la alimentación de inmediato. Al cerrar la prueba, suelta las entradas, pulsa DETENER, apaga el montacargas y el transmisor e inhibe el despacho en **Terminal 1 de EC2, como administrador**.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $despacho -Operation Inhibit
+~~~

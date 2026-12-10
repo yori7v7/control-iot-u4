@@ -1,0 +1,26 @@
+diff --git a/app/platform43/operations.py b/app/platform43/operations.py
+index 51852d0..10782b1 100644
+--- a/app/platform43/operations.py
++++ b/app/platform43/operations.py
+@@ -1,0 +2 @@
++import logging
+@@ -24 +25 @@ from .models import Id
+-from .physical_e import VEHICLE, duration
++from .physical_e import DIRECTIONS, VEHICLE, duration
+@@ -27,0 +29 @@ router = APIRouter(prefix="/plataforma", tags=["4.3 Control y monitoreo"])
++logger = logging.getLogger(__name__)
+@@ -199,0 +202 @@ async def move(vehicle: Id, data: PhysicalMovementRequest, actor: Actor, db: Dat
++        hold = None
+@@ -205,0 +209,4 @@ async def move(vehicle: Id, data: PhysicalMovementRequest, actor: Actor, db: Dat
++        elif code in DIRECTIONS and data.duracion_ms is not None:
++            hold = duration(code, data.duracion_ms, data.modalidad)
++            if hold is None:
++                raise conflict("La duración queda fuera del límite de la modalidad.")
+@@ -218,0 +226,7 @@ async def move(vehicle: Id, data: PhysicalMovementRequest, actor: Actor, db: Dat
++        elif hold is not None:
++            event = MovementEvent.from_movement(response).model_dump(mode="json")
++            event["duracion_ms"] = hold
++            try:
++                await app.websocket_manager.broadcast(vehicle, event)
++            except Exception:
++                logger.warning("No fue posible notificar por WebSocket la orden registrada.")

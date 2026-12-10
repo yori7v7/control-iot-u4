@@ -284,6 +284,10 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     onPose(event.codigo, { durationMs }, event);
   }
 
+  function remainingDuration(event, time) {
+    return Math.max(0, Math.floor(event.duracion_ms - Math.max(0, now() - time)));
+  }
+
   function match(ticket) {
     if (ticket.matched || ticket !== latestRequest || !ticket.response ||
         elapsed() - ticket.started > CORRELATION_MS || ticket.events.length >= MAX_CANDIDATES) return;
@@ -297,8 +301,13 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       return;
     }
     if (event !== state.events[0]) return;
-    const remaining = isTwinDirection(event.codigo)
-      ? Math.max(0, Math.floor(ticket.until - elapsed())) : ticket.durationMs;
+    let remaining = ticket.durationMs;
+    if (isTwinDirection(event.codigo)) {
+      remaining = Math.max(0, Math.floor(ticket.until - elapsed()));
+      if (Number.isInteger(event.duracion_ms)) {
+        remaining = Math.min(remaining, remainingDuration(event, eventTime(event.timestamp, localClock)));
+      }
+    }
     if (!ticket.stop) animate(event, remaining);
     publish(ticket.stop ? 'DETENER registrado y observado por WSS.' :
       'Orden registrada y correlacionada por WSS. Pose estimada.');
@@ -337,7 +346,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
           receipts.delete(event.id_movimiento);
           acknowledged.add(event.id_movimiento);
           if (acknowledged.size > 128) acknowledged.delete(acknowledged.values().next().value);
-          animate({ ...record, timestamp: event.timestamp }, event.duracion_ms);
+          animate({ ...record, timestamp: event.timestamp, duracion_ms: event.duracion_ms },
+            isTwinDirection(event.codigo) ? remainingDuration(event, time) : event.duracion_ms);
           publish(event.codigo === 0 ? 'DETENER reconocido por el dispositivo. Salida reportada en cero.'
             : 'ACK recibido del dispositivo. Pose estimada.');
         } else publish('Orden despachada. Esperando ACK del dispositivo.');
@@ -368,7 +378,12 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         match(pending);
       } else if (!event.fisico && event.codigo !== 0 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
           (!pending?.response || !movementMatches(event, pending.response))) {
-        animate(event, isTwinDirection(event.codigo) ? limits.defaultDurationMs : undefined);
+        if (!isTwinDirection(event.codigo)) animate(event);
+        else if (Number.isInteger(event.duracion_ms)) animate(event, remainingDuration(event, time));
+        else {
+          onStop();
+          publish('Orden registrada. El servidor no informó su duración.');
+        }
       }
       if (!pending || pending.command?.id !== event.id_comando) history();
     } else if (event.tipo_evento === 'demo_inicio') {
@@ -429,8 +444,9 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         if (ticket === latestRequest) publish('DEMO programada aceptada. Sus pasos se observan por WSS.');
         return;
       }
-      const response = await api.sendCommand(ticket.command.id, permit ? {
-        permiso_control: permit, duracion_ms: ticket.stop ? 0 : remaining ?? ticket.durationMs ?? 300,
+      const response = await api.sendCommand(ticket.command.id, permit || remaining !== undefined ? {
+        ...(permit && { permiso_control: permit }),
+        duracion_ms: ticket.stop ? 0 : remaining ?? ticket.durationMs ?? 300,
         modalidad: { manual: 'manual', gestures: 'gestos', sensors: 'sensores', voice: 'voz' }[ticket.mode] || 'manual',
       } : undefined);
       if (scope.signal.aborted || ticket !== latestRequest) return;
@@ -514,7 +530,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     const directional = isTwinDirection(code);
     if (directional) {
       durationMs ??= limits.defaultDurationMs;
-      if (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs || durationMs > limits.extendedDurationMs) return false;
+      const max = mode === 'voice' ? limits.extendedDurationMs : limits.maxDurationMs;
+      if (!Number.isInteger(durationMs) || durationMs < limits.minDurationMs || durationMs > max) return false;
     }
     return enqueue({ command, durationMs, mode, until: directional ? elapsed() + durationMs : undefined });
   }

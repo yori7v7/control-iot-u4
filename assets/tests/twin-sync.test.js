@@ -111,7 +111,7 @@ test('HTTP registra sin mover y el evento compatible WSS admite ambos órdenes d
   f.event(forward);
   assert.equal(f.poses.length, 1);
   assert.deepEqual(f.poses[0].slice(0, 2), [1, { durationMs: 4965 }]);
-  assert.equal(f.sync.send(5, 10000), true);
+  assert.equal(f.sync.send(5, 10000, 'voice'), true);
   await settle();
   const diagonal = f.movement(5, 30);
   f.event(diagonal);
@@ -121,6 +121,40 @@ test('HTTP registra sin mover y el evento compatible WSS admite ambos órdenes d
   assert.equal(f.poses.length, 2);
   assert.deepEqual(f.poses[1].slice(0, 2), [5, { durationMs: 10000 }]);
   assert.match(f.state().phase, /Pose estimada/);
+});
+
+test('MONITOREO usa el plazo autorizado de 5 s o la duración de voz y descarta movimiento caducado', async t => {
+  const controller = fixture(t);
+  const observer = fixture(t);
+  await controller.open();
+  await observer.open(-20000);
+  controller.sync.arm();
+  assert.equal(controller.sync.send(5, 10000, 'gestures'), false);
+  assert.equal(controller.sync.send(1, 5000, 'sensors'), true);
+  await settle();
+  assert.deepEqual(controller.writes[0].physical, { duracion_ms: 5000, modalidad: 'sensores' });
+  const forward = controller.movement(1, -35, { duracion_ms: 5000 });
+  controller.respond(0, forward);
+  await settle();
+  controller.clock(35);
+  for (const tab of [controller, observer]) {
+    tab.event(forward);
+    tab.event(forward);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.durationMs]), [[1, 4965]]);
+    tab.event(tab.movement(0, -20));
+  }
+  observer.event(observer.movement(2, -25, { duracion_ms: 5000 }));
+  assert.equal(observer.poses.length, 2);
+  observer.event(observer.movement(5, -10, { duracion_ms: 10000 }));
+  observer.event(observer.movement(2, -5, { duracion_ms: 3000 }));
+  assert.deepEqual(observer.poses.slice(2).map(([code, options]) => [code, options.durationMs]), [[5, 9990], [2, 2995]]);
+  observer.event(observer.movement(1));
+  assert.match(observer.state().phase, /no informó su duración/);
+  const delayed = fixture(t);
+  await delayed.open(-31000);
+  delayed.event(delayed.movement(1, -6000, { duracion_ms: 5000 }));
+  assert.equal(delayed.poses.length, 0);
+  assert.equal(delayed.stops(), 1);
 });
 
 test('STOP invalida un envío pendiente, descarta callbacks tardíos y prevalece sobre la cola', async t => {
@@ -159,7 +193,7 @@ test('desconexión, instantáneas y eventos vencidos o de otro vehículo nunca r
   f.event(f.movement(1, 110, { id_vehiculo: vehicle + 1 }));
   f.event(f.movement(1, 111, { id_evento: undefined }));
   assert.equal(f.poses.length, 0);
-  f.event(f.movement(2, 150));
+  f.event(f.movement(2, 150, { duracion_ms: 3000 }));
   assert.deepEqual(f.poses.map(([code]) => code), [2]);
   assert.deepEqual(f.writes, []);
   assert.equal(f.sync.armed(), false);
@@ -198,7 +232,7 @@ test('vencimiento lógico solicita STOP una vez y no reenvía lo aceptado', asyn
   f.event(stop);
   assert.match(f.state().phase, /DETENER registrado y observado/);
   assert.equal(f.writes.length, 2);
-  f.event(f.movement(2, 2));
+  f.event(f.movement(2, 2, { duracion_ms: 5000 }));
   f.sync.stop({ force: true });
   await settle();
   assert.deepEqual(f.writes.map(item => item.id), [commandId(1), commandId(0), commandId(0)]);

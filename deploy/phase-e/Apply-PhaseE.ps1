@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Validate','Install','Rollback')]
+    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration')]
     [string]$Operation = 'Validate',
     [string]$BackupDirectory
 )
@@ -100,6 +100,49 @@ if ($Operation -eq 'Rollback') {
     Start-Backend
     Read-Health $false
     Write-Output 'Reversion confirmada. El despacho sigue inhibido.'
+    return
+}
+
+if ($Operation -in @('UpdateDuration', 'RollbackDuration')) {
+    $relative = 'app\platform43\operations.py'
+    $target = Join-Path $release $relative
+    $before = '1602bf09f58b10707b2527f8bd6275e2b4c9e5cc46bb5c2d560fcf3d4b33a70b'
+    $after = 'ea66bf659e93c73c76209d6013d44a1ea8e19be9dfcb2b04a59fc25aaddc405a'
+    $source = Join-Path $PSScriptRoot 'duration\operations.py'
+    if ($Operation -eq 'RollbackDuration') {
+        $snapshot = (Resolve-Path -LiteralPath $BackupDirectory).Path
+        if (-not $snapshot.StartsWith($backupRoot + '\duration-', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Selecciona el respaldo de duracion informado por el instalador.'
+        }
+        $source = Join-Path $snapshot $relative
+        $before, $after = $after, $before
+    }
+    if ((Get-TextHash $target) -ne $before -or (Get-TextHash $source) -ne $after) {
+        throw 'La copia en EC2 o la preimagen no coincide con la revision esperada.'
+    }
+    $python = Join-Path $release '.venv\Scripts\python.exe'
+    & $python -B -c 'import ast, sys; from pathlib import Path; p = Path(sys.argv[1]); ast.parse(p.read_bytes(), str(p))' $source
+    if ($LASTEXITCODE -ne 0) { throw 'No compila el archivo de duracion.' }
+    Read-Health $true
+    $saved = Join-Path $backupRoot ('duration-' + [guid]::NewGuid().ToString('N'))
+    $copy = Join-Path $saved $relative
+    New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
+    Copy-Item -LiteralPath $target -Destination $copy
+    Write-Output "Respaldo: $saved"
+    Stop-Backend
+    try {
+        Copy-Item -LiteralPath $source -Destination $target -Force
+        if ((Get-TextHash $target) -ne $after) { throw 'El archivo activo no coincide.' }
+        Start-Backend
+        Read-Health $true
+    } catch {
+        Stop-Backend
+        Copy-Item -LiteralPath $copy -Destination $target -Force
+        Start-Backend
+        Read-Health $true
+        throw
+    }
+    Write-Output 'Duracion actualizada con despacho inhibido. API, RDS, OpenAPI y voz verificados.'
     return
 }
 

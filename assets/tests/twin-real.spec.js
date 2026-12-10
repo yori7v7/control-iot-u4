@@ -42,7 +42,7 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
       expect(route.request().headers().authorization).toBe('Bearer doble');
       const body = route.request().postDataJSON();
       posts.push(body);
-      const event = frame(body.id_comando === 42 ? 1 : 0);
+      const event = { ...frame(body.id_comando === 42 ? 1 : 0), duracion_ms: body.duracion_ms };
       if (event.codigo !== 0) stored = [{ id_historial: 998, id_vehiculo: 4, codigo: 1, comando: 'AVANZAR',
         fecha_hora: event.timestamp, origen: 'API' }];
       else sockets.at(-1)?.send(JSON.stringify(event));
@@ -80,7 +80,7 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await page.keyboard.down('ArrowUp');
   await expect(page.locator('[data-real-status]')).toContainText('Esperando evento WSS');
   await expect(state).toHaveText('Detenido');
-  const event = frame(1, stored[0].fecha_hora);
+  const event = { ...frame(1, stored[0].fecha_hora), duracion_ms: posts[0].duracion_ms };
   sockets[0].send(JSON.stringify(event));
   sockets[0].send(JSON.stringify(event));
   await expect(page.locator('[data-real-status]')).toContainText('Pose estimada');
@@ -88,7 +88,12 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await page.locator('#stop').click();
   await page.keyboard.up('ArrowUp');
   await expect(state).toHaveText('Detenido');
-  await expect.poll(() => posts).toEqual([{ id_comando: 42 }, { id_comando: 87 }]);
+  await expect.poll(() => posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({ id_comando: 42, modalidad: 'manual' });
+  expect(posts[0].duracion_ms).toBeGreaterThan(1000);
+  expect(posts[0].duracion_ms).toBeLessThanOrEqual(5000);
+  expect(posts[0]).not.toHaveProperty('permiso_control');
+  expect(posts[1]).toEqual({ id_comando: 87 });
   await expect(page.locator('[data-twin-last]')).toHaveText('Detener');
   sockets[0].close();
   await expect(arm).toBeVisible();

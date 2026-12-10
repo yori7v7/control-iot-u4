@@ -3,7 +3,6 @@ param(
     [ValidateSet('Check', 'Enable', 'Inhibit')]
     [string]$Operation,
     [string]$Approval,
-    [switch]$ZeroMeasured,
     [switch]$OperatorOnSite
 )
 
@@ -19,7 +18,7 @@ $taskName = 'VehiculoIoT-FastAPI-43'
 $expectedE = @{
     'app/platform43/auth.py' = '072e907d06152791315d1f2ffad7c599501b0e916dd5f0ccdb3476353f5b803d'
     'app/platform43/demos.py' = '6055476d380acf51587ed720c621bf451a4b972f34c2e75ee7131e63f5797f93'
-    'app/platform43/operations.py' = '1602bf09f58b10707b2527f8bd6275e2b4c9e5cc46bb5c2d560fcf3d4b33a70b'
+    'app/platform43/operations.py' = 'ea66bf659e93c73c76209d6013d44a1ea8e19be9dfcb2b04a59fc25aaddc405a'
     'app/platform43/sockets.py' = '4bdf34aca22f3522cdcd87e9486df99ab4c013d2823029c02783827b975f3ceb'
     'app/platform43/physical_e.py' = '9f965a078d24b8d18066619226a16e4a56c6d2857b90d969ad996aeb492d577d'
 }
@@ -115,8 +114,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $task = Confirm-Task
 if ($Operation -eq 'Inhibit') { Inhibit-Bench; return }
 if ($task.State -ne 'Running' -or (Test-Path -LiteralPath $marker)) { throw 'Requiere 4.3 activo con despacho inhibido.' }
-if ($Operation -eq 'Enable' -and ($Approval -cne 'BANCO-E-UNIDAD-1' -or -not $ZeroMeasured -or -not $OperatorOnSite)) {
-    throw 'Faltan la autorizacion del banco, la medicion de Q0-Q7 o el operador presente.'
+if ($Operation -eq 'Enable' -and ($Approval -cne 'PRUEBA-E-UNIDAD-1' -or -not $OperatorOnSite)) {
+    throw 'Faltan la autorizacion y el operador presente.'
 }
 if (-not (Test-Path -LiteralPath (Join-Path $state 'sql-verified.json') -PathType Leaf)) { throw 'Falta comprobante SQL.' }
 if ((Get-ScheduledTask -TaskName 'VehiculoIoT-Caddy' -TaskPath '\').State -ne 'Running') { throw 'Caddy no esta activo.' }
@@ -124,7 +123,7 @@ Confirm-Release
 Confirm-Unit
 Confirm-Health
 if ($Operation -eq 'Check') {
-    Write-Output 'Banco listo. Unidad 1 exclusiva, release E verificado y despacho inhibido.'
+    Write-Output 'Unidad 1 exclusiva, release E verificado y despacho inhibido.'
     return
 }
 
@@ -136,7 +135,7 @@ try {
     Start-ScheduledTask -TaskName $taskName -TaskPath '\'
     if (-not (Test-Path -LiteralPath $marker)) { throw 'No se confirma el permiso de despacho.' }
     Confirm-Health
-    Write-Output 'Despacho habilitado para banco. Confirma el ACK firmado y arma CONTROL desde el comprador de la unidad 1.'
+    Write-Output 'Despacho habilitado para la prueba supervisada. Confirma el ACK firmado y arma CONTROL desde el comprador de la unidad 1.'
 } catch {
     $failure = $_
     Inhibit-Bench
