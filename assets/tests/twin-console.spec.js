@@ -43,8 +43,8 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   await expect(page.locator('.twin-events')).toContainText('Avanzar a la izquierda');
   await expect(modality(page)).toBeHidden();
   await page.getByRole('link', { name: 'Control', exact: true }).first().click();
-  await expect(page.locator('#twin-control-host canvas')).toBeVisible();
-  expect(await canvas.evaluate(node => node === document.querySelector('#twin-control-host canvas'))).toBeTruthy();
+  await expect(page.locator('#twin-control-host .twin-canvas canvas')).toBeVisible();
+  expect(await canvas.evaluate(node => node === document.querySelector('#twin-control-host .twin-canvas canvas'))).toBeTruthy();
   expect(traffic).toEqual([]);
 });
 
