@@ -23,11 +23,12 @@ const errors = Object.freeze({
 });
 
 export function createVoiceService({ providerBase, local, fetchImpl = globalThis.fetch }) {
+  const healthTimeoutMs = local ? 3000 : 18000;
   return {
     async health(signal) {
       const response = await fetchImpl(providerBase + '/health', {
         credentials: 'omit', cache: 'no-store', redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(healthTimeoutMs)]),
       });
       if (!response.ok) return { configured: false };
       const { status, providers } = await response.json();
