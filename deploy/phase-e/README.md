@@ -1,5 +1,7 @@
 # Fase E · RC-IOT-001
 
+> Histórico. Este documento conserva las instrucciones del candidato inicial de Fase E. La versión instalada de cierre es `aac24df`. El uso y las protecciones vigentes se describen en el [README de CONTROL](../../README.md).
+
 El candidato usa la unidad física **ID 1** y la sesión de su comprador. El checkpoint de registro lógico es `ac650f7`. El parche parte del backend 4.3 `4561b8aee97587b4eb77c17bb09692e6f1ca861f`. Aplica sobre los archivos verificados del release instalado. El instalador conserva RDS, Caddy, TLS, el auxiliar de voz, las credenciales y las tareas programadas.
 
 ## Contrato y parada

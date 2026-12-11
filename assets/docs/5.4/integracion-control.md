@@ -1,6 +1,6 @@
-# Fase C · Gemelo digital en CONTROL
+# Modalidades de CONTROL y gemelo digital
 
-El punto de entrada local es [CONTROL local](http://127.0.0.1:4173/control-iot-u4/). Ejecuta `npm.cmd ci` si necesitas instalar dependencias y `npm.cmd start` desde la raíz. En la publicación de prueba, abra [el gemelo beta](https://yori7v7.github.io/control-iot-u4/gemelo-beta/). El checkpoint local `3abde08` registra las aprobaciones humanas de las fases A y B. Las medidas físicas, la calibración cinemática y la comprobación de la secuencia autónoma del montacargas siguen pendientes.
+Los puntos de entrada son [CONTROL oficial](https://yori7v7.github.io/control-iot-u4/), [beta](https://yori7v7.github.io/control-iot-u4/gemelo-beta/) y [CONTROL local](http://127.0.0.1:4173/control-iot-u4/). Para el servidor local están documentados `npm.cmd ci` y `npm.cmd start` desde la raíz. CONTROL reúne joystick, gestos, giroscopio y voz en los tres modos operativos. El usuario confirmó la versión final simulada y física. Las medidas físicas y la calibración cinemática siguen pendientes. [Uso y catálogo](../../../README.md#usar-el-producto)
 
 ## Uso
 
@@ -19,7 +19,15 @@ Claxon conserva su aviso visual y reproduce un tono local mediante Web Audio des
 
 Para las pruebas humanas en Android, abre la beta HTTPS en Chrome y permite los sensores. Prueba cada giro sostenido y vuelve a neutral antes del siguiente movimiento. La transición detiene la dirección y conserva la habilitación. Un cambio real de pantalla suspende el control. Al regresar a la misma vertical, vuelve a neutral y pulsa la habilitación de nuevo. Si cambia el marco de calibración, CONTROL solicita recalibrar. Comprueba que soltar o cambiar de pestaña detenga la dirección.
 
-## Alcance de DEMO, voz y consultas
+## Uso físico y voz
+
+El comprador selecciona RC-IOT-001, confirma el ACK firmado y arma manualmente el control físico en operación supervisada. MONITOREO abre la misma unidad en solo observación. En CONTROL, los trece códigos dependen del catálogo efectivo y del turno vigente. El código 64 es un auxiliar ordinario, con pulso único de 300 ms y animación estimada de 15 s. Las DEMOS programadas conservan su propia ejecución. [Contrato de sincronización](sincronizacion-real.md)
+
+La voz del comprador usa `/voice/interpret` mediante el auxiliar FastAPI, Whisper Large V3 Turbo y GPT-OSS 20B en Groq. La propuesta requiere una confirmación. El modo extendido admite hasta 10000 ms. La disponibilidad de la IA en línea depende de los servicios desplegados.
+
+## Antecedentes de integración C y D.1
+
+Los estados y los pasos de publicación que siguen corresponden al ciclo previo con actuación inhibida. El checkpoint `3abde08` registra la aprobación de las fases A y B.
 
 La entrada predeterminada es DEMO. El motor trabaja en memoria y usa el mismo renderizador en CONTROL y MONITOREO. La reproducción local admite hasta 10000 ms en una dirección desde voz. La velocidad y la rodadura siguen siendo estimaciones. La orden 64 activa la secuencia estimada **DEMO original**. **Ejecutar DEMO programada** aplica el **Recorrido de práctica** con pasos y pausas independientes.
 

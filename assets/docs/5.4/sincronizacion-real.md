@@ -1,4 +1,15 @@
-# D.2 · Registro lógico y gemelo sincronizado
+# Sincronización de CONTROL y MONITOREO
+
+## Operación final
+
+- CONTROL abre por defecto en **Simulación**. El comprador puede seleccionar **Registro lógico** cuando el despacho está inhibido o **Control físico** para RC-IOT-001, unidad 1, cuando el despacho y el ACK firmado están disponibles.
+- El turno físico exclusivo se adquiere y renueva por WSS. Cuando la renovación llega a 900 ms pendiente, se inicia el respaldo HTTP con el mismo permiso. La primera confirmación válida dentro del plazo compartido gana. El servidor mantiene los 3500 ms y el rearme es manual.
+- El navegador distingue registro RDS, despacho y ACK firmado. El gemelo aplica la duración autorizada de los eventos correlacionados, descarta duplicados y órdenes vencidas y mantiene la pose como estimación. MONITOREO observa la misma unidad sin tomar el turno.
+- DEMO_ORIGINAL aplica un pulso Q6 de 300 ms y se representa con tres ciclos estimados en 15 s. La parada mecánica ante pérdida de enlace sigue sin confirmarse.
+
+La validación final del usuario confirmó simulación y actuación física en CONTROL `d3af3a1` y backend `aac24df`. [Contrato](contratos.md) · [Publicación final](https://github.com/yori7v7/control-iot-u4/actions/runs/48738119236)
+
+## Antecedente D.2 · Registro lógico con despacho inhibido
 
 El checkpoint D.1 es `6953f5e`. La beta abre en **DEMO local**. Las cuatro modalidades, incluso la voz con Groq, conservan su árbitro, el mismo modelo y su propio procesamiento de entradas. En DEMO, interpretar voz puede usar el auxiliar HTTPS. Los comandos y recorridos DEMO se ejecutan en la réplica sin POST de movimientos.
 

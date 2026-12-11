@@ -1,6 +1,14 @@
-# Gemelo digital HJ2025-1D · Fases A y B
+# Gemelo digital compartido HJ2025-1D
 
-[Integración de la Fase C en CONTROL](integracion-control.md)
+El gemelo Three.js se usa en CONTROL, MONITOREO y los visores de 5.1, 5.2 y 5.3. CONTROL sincroniza la pose estimada con el registro lógico o con los eventos y ACK de la unidad física. El usuario confirmó el funcionamiento simulado y físico con CONTROL `d3af3a1` y backend `aac24df`. Restablecer la vista recupera la cámara inicial.
+
+DEMO_ORIGINAL provoca un único pulso físico Q6 de 300 ms. El gemelo estima tres ciclos de elevación y descenso de cinco segundos cada uno, con animación limitada al conjunto móvil del mástil. La parada mecánica al perder el enlace sigue sin confirmarse.
+
+[Integración en CONTROL](integracion-control.md) · [Sincronización final](sincronizacion-real.md) · [Módulo compartido v1.0.0](https://yori7v7.github.io/control-iot-u4/gemelo-beta/compartido/v1.0.0/assets/js/twin/twin-embed.js)
+
+## Referencia histórica del modelo A y B
+
+Las mediciones y procedimientos siguientes documentan el prototipo local. Los registros de las primeras fases se conservan como evidencia histórica. Las dimensiones físicas y la calibración cinemática siguen pendientes.
 
 Modelo procedural del mini montacargas amarillo de la unidad `RC-IOT-001`. La imagen local `C:\Users\alf13\Downloads\referencia-montacargas.webp` muestra tres cuartos delanteros, con cotas comerciales rotuladas. La geometría reproduce la silueta del contrapeso, la cabina abierta, el techo acanalado, los postes inclinados, el mástil oscuro con rejilla plateada, los rines y la diferencia de diámetro entre ruedas delanteras y traseras. El acabado del costado opuesto, techo, bajo y parte posterior se infirió a partir de esa vista. [Ficha comercial de referencia](https://www.mercadolibre.com.mx/montacargas-a-control-remoto-escala-164/p/MLM2066049881)
 

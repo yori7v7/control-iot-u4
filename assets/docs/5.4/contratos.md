@@ -2,6 +2,22 @@
 
 Se cotejó el código de `main` remoto del backend en `4561b8aee97587b4eb77c17bb09692e6f1ca861f` y el OpenAPI de producción 4.3.0 durante D.2. El OpenAPI de plataforma declara 41 operaciones HTTP, incluidas las dos de salud. El código define además dos canales WSS. La voz se monta mediante un servicio auxiliar. La auditoría de 5.1/5.2/5.3 identifica el inventario académico de 21 como 20 operaciones HTTP de recursos y un WSS legado. [OpenAPI de producción](https://100-30-4-62.nip.io/openapi.json) · [Inventario de ambos modos](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/4561b8aee97587b4eb77c17bb09692e6f1ca861f/docs/4.3/apis.md) · [Recuento previo](https://github.com/yori7v7/practica-5-3-ia-iot/blob/9b05544c07d85b5a7811e058f2d8b6290ada6f3a/docs/contratos.md)
 
+## Contrato vigente de control físico
+
+La unidad RC-IOT-001, ID 1, usa el backend `aac24df` y el cliente CONTROL `d3af3a1`. El inventario de D.2 que sigue es histórico. [Operaciones vigentes](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/aac24df/app/platform43/operations.py) · [Canales vigentes](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/aac24df/app/platform43/sockets.py)
+
+| Interfaz | Datos y efecto |
+| --- | --- |
+| GET `U/despacho` | Bearer. Para la unidad 1, informa `inhibido`, `sin_dispositivo` o `disponible_con_ack`, estado del dispositivo y disponibilidad de DEMO_ORIGINAL. |
+| WSS de navegador | Ticket de un uso y subprotocolo `iot43`. La instantánea anuncia `turno_fisico_wss` al comprador autorizado. El cliente envía `turno_adquirir` o `turno_renovar` con `intento` y, al renovar, `permiso_control`. Recibe `turno_fisico` correlacionado con resultado, permiso, vigencia y tiempo de procesamiento. |
+| POST y DELETE `U/armado` | Bearer. El POST con el mismo permiso renueva como respaldo. Devuelve el permiso, `vigencia_ms` y `procesamiento_ms`. DELETE solicita liberar el permiso y devuelve 204. |
+| POST `U/movimientos` | Bearer. Usa el ID de catálogo, `permiso_control`, `duracion_ms` y `modalidad` para las órdenes físicas que los requieren. Los límites físicos son 5000 ms por dirección manual, gestual o sensorial y 10000 ms por voz extendida. |
+| WSS de dispositivo | Canal separado `iot43-e1` con credencial de unidad, secuencia, firma y ACK. El backend publica `despachado` y `ack_dispositivo` con código, duración, hora e `id_movimiento` correlacionable con `movimiento`. |
+
+`U` representa `/plataforma/vehiculos/{vehicle}`. El turno dura hasta 3500 ms y se revalida. CONTROL abre el respaldo HTTP a los 900 ms cuando WSS sigue pendiente y conserva la primera confirmación válida recibida dentro del plazo compartido. La pose es estimada. DEMO_ORIGINAL aplica un pulso Q6 de 300 ms y su animación estima tres ciclos en 15 s.
+
+## Referencia histórica de D.2 y modo legado
+
 ## Estructuras JSON
 
 Las llaves muestran todos los campos del objeto. Un signo `?` marca un campo opcional de entrada, y `|null` marca un valor anulable. Las fechas se serializan como cadenas. Entidades y parámetros de ruta usan IDs enteros positivos. `codigo` es el código lógico y `id_comando` identifica una fila.

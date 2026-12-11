@@ -1,5 +1,7 @@
 # Fase D.1 · Actualización del auxiliar de voz
 
+> Histórico. La instalación de D.1 documenta la habilitación inicial del servicio de voz. El uso vigente se describe en la [guía de CONTROL](../../assets/docs/5.4/integracion-control.md#uso-físico-y-voz).
+
 El candidato aplica `duration.patch` sobre la revisión estable `9b05544c07d85b5a7811e058f2d8b6290ada6f3a` de 5.3. Solo cambia `backend/schemas.py`. El validador extrae un único complemento de tiempo al inicio, en medio o al final de la instrucción. Mantiene la transcripción original, la clasificación de GPT-OSS y las comprobaciones de coincidencia, catálogo activo y duración. Se conservan los límites de 500–1000 ms para dirección en Académico y 500–10000 ms en Extendido, con 5000 ms por omisión en este último modo. Las dos direcciones de sentido contrario, la coordinación de ejes y los 13 códigos mantienen sus reglas y permisos.
 
 `POST /voice/interpret` recibe multipart con `audio`, `proveedor=groq` y `modo=academico|extendido`. El auxiliar exige el bearer de un comprador con permiso para la unidad 1 y comprueba su catálogo. Devuelve `valido`, `transcripcion`, `codigo` y `duracion_ms`. El origen público autorizado es `https://yori7v7.github.io`. Caddy publica `/voice/health` y `/voice/interpret`, y el OpenAPI de voz se consulta en el loopback de EC2. El paquete conserva Caddy, el entorno virtual, la tarea programada y el archivo privado `.env`.

@@ -1,5 +1,7 @@
 # Guía del frontend 4.3
 
+> Antecedente de la interfaz y los permisos. El [README vigente](../../../README.md) documenta CONTROL, MONITOREO y el turno físico de la Actividad 5.4.
+
 [Portada y recorrido por rol](../../../README.md) · [Portal publicado](https://yori7v7.github.io/control-iot-u4/) · [Guía técnica del backend](https://github.com/yori7v7/vehiculo_iot_api_dev/blob/main/docs/4.3/README.md) · [Swagger](https://100-30-4-62.nip.io/docs)
 
 ## Operación y evidencias

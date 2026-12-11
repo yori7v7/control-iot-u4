@@ -1,5 +1,7 @@
 # Fase E · Prueba integral de RC-IOT-001
 
+> Histórico. Los pasos de banco y bloqueos especiales de Q6 corresponden a candidatos anteriores. El [producto final](../../README.md#catálogo-físico) trata DEMO_ORIGINAL como auxiliar ordinario y mantiene la limitación de parada mecánica al perder enlace.
+
 La prueba se realiza con un operador frente al equipo, área despejada y acceso inmediato al corte de alimentación. El ESP8266 ya tiene el firmware y la credencial de la unidad 1. Q6 permanece bloqueada.
 
 ## Estado de DEMO_ORIGINAL
