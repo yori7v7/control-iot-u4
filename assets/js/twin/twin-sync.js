@@ -1,6 +1,6 @@
 import { movementMatches } from '../controllers/CommandService.js';
 import { Command } from '../models/Command.js';
-import { leaseClock, leaseDeadline, maintainLease, renewWithFallback } from '../services/physical-heartbeat.js?v=4';
+import { leaseClock, leaseDeadline, maintainLease, renewWithFallback } from '../services/physical-heartbeat.js?v=5';
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits,
   TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS } from './twin-motion.js';
 import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';

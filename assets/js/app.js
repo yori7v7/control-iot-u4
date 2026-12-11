@@ -310,7 +310,7 @@ const boot = isSimulation(location.search) || regression
   ? mount()
   : import('./platform43/portal.js').then(({ portal }) => portal(mount, {
     mountTwin: platformFixture ? undefined : async options => {
-      const { mountTwinConsole } = await import('./twin/twin-console.js?v=4');
+      const { mountTwinConsole } = await import('./twin/twin-console.js?v=5');
       mountTwinConsole(options);
     },
     platformFixture,

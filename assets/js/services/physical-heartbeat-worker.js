@@ -1,5 +1,5 @@
 import { ApiClient } from './ApiClient.js';
-import { maintainLease, leaseClock, OWNER_WINDOW_MS, renewWithFallback } from './physical-heartbeat.js?v=4';
+import { maintainLease, leaseClock, OWNER_WINDOW_MS, renewWithFallback } from './physical-heartbeat.js?v=5';
 
 let ownerSeen = 0;
 let sequence = 0;
@@ -7,14 +7,21 @@ let pending;
 let ownerProbe;
 const ownerAlive = () => leaseClock() - ownerSeen < OWNER_WINDOW_MS;
 
-function askPage(_permit, { timeoutMs }) {
+function askPage(_permit, { signal, timeoutMs }) {
   const id = ++sequence;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const finish = (error, proof) => {
       pending = undefined;
-      reject(Object.assign(new Error('WSS no confirmó el turno.'), { kind: 'timeout' }));
-    }, timeoutMs);
-    pending = { id, timer, resolve, reject };
+      signal.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve(proof);
+    };
+    const abort = () => {
+      self.postMessage({ type: 'renew_cancel', id });
+      finish(signal.reason);
+    };
+    pending = { id, finish };
+    signal.addEventListener('abort', abort, { once: true });
     self.postMessage({ type: 'renew', id, timeoutMs });
   });
 }
@@ -38,13 +45,11 @@ function observe(at) {
 self.addEventListener('message', ({ data }) => {
   if (data.type === 'result') {
     if (pending?.id !== data.id) return;
-    const { timer, resolve, reject } = pending;
-    pending = undefined;
-    clearTimeout(timer);
     if (data.proof) {
       observe(data.at);
-      resolve(data.proof);
-    } else reject(Object.assign(new Error('Renovación WSS sin confirmar.'), { status: data.status }));
+      pending.finish(undefined, data.proof);
+    } else pending.finish(Object.assign(new Error('Renovación WSS sin confirmar.'),
+      { status: data.status, kind: data.kind }));
     return;
   }
   if (data.type === 'pulse') {

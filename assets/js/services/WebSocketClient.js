@@ -99,25 +99,33 @@ export class WebSocketClient {
     return this.#state;
   }
 
-  controlTurn(permit, { timeoutMs = 4200 } = {}) {
+  controlTurn(permit, { timeoutMs = 4200, signal } = {}) {
     const connection = this.#connection;
     const fail = () => Object.assign(new Error('El canal de turno no está disponible.'), { kind: 'network' });
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (!connection?.turns || connection.socket.readyState !== 1) return Promise.reject(fail());
     const intento = ++this.#turnSequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        connection.pendingTurns.delete(intento);
-        reject(Object.assign(new Error('El servidor aún no confirmó el turno.'), { kind: 'timeout' }));
+      const abort = () => finish(signal.reason);
+      const finish = (error, proof) => {
+        if (!connection.pendingTurns.delete(intento)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (error) reject(error);
+        else resolve(proof);
+      };
+      // The renewal coordinator owns its deadline. Acquisition has its own timeout.
+      const timer = signal ? undefined : setTimeout(() => {
+        finish(Object.assign(new Error('El servidor aún no confirmó el turno.'), { kind: 'timeout' }));
       }, timeoutMs);
-      connection.pendingTurns.set(intento, { resolve, reject, timer, permit });
+      connection.pendingTurns.set(intento, { finish, permit });
+      signal?.addEventListener('abort', abort, { once: true });
       try {
         connection.socket.send(JSON.stringify({
           tipo: permit ? 'turno_renovar' : 'turno_adquirir', intento, permiso_control: permit,
         }));
       } catch {
-        clearTimeout(timer);
-        connection.pendingTurns.delete(intento);
-        reject(fail());
+        finish(fail());
       }
     });
   }
@@ -193,10 +201,8 @@ export class WebSocketClient {
     const { socket, listeners, timer, pendingTurns } = this.#connection;
     this.#connection = null;
     for (const pending of pendingTurns.values()) {
-      clearTimeout(pending.timer);
-      pending.reject(Object.assign(new Error('WSS desconectado.'), { kind: 'network' }));
+      pending.finish(Object.assign(new Error('WSS desconectado.'), { kind: 'network' }));
     }
-    pendingTurns.clear();
     clearTimeout(timer);
     listeners.abort();
     if (socket.readyState < 2) socket.close();
@@ -224,15 +230,13 @@ export class WebSocketClient {
     if (event?.tipo_evento === 'turno_fisico' && event.id_vehiculo === this.#vehicleId && this.#connection?.turns) {
       const pending = this.#connection.pendingTurns.get(event.intento);
       if (!pending) return;
-      this.#connection.pendingTurns.delete(event.intento);
-      clearTimeout(pending.timer);
       if (event.resultado === 'ok' && /^[A-Za-z0-9_-]{43}$/.test(event.permiso_control) &&
           (!pending.permit || pending.permit === event.permiso_control) &&
           Number.isInteger(event.vigencia_ms) && event.vigencia_ms > 0 && event.vigencia_ms <= 3500) {
-        pending.resolve({ permiso_control: event.permiso_control, vigencia_ms: event.vigencia_ms,
+        pending.finish(undefined, { permiso_control: event.permiso_control, vigencia_ms: event.vigencia_ms,
           procesamiento_ms: event.procesamiento_ms });
       } else {
-        pending.reject(Object.assign(new Error('El servidor no confirmó el turno.'),
+        pending.finish(Object.assign(new Error('El servidor no confirmó el turno.'),
           { status: event.resultado === 'temporal' ? 503 : 409 }));
       }
       return;

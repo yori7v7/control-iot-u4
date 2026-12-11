@@ -136,6 +136,7 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
   let fallbackRenewals = 0;
   let slowRenewals = false;
   let slowRenewalsCompleted = 0;
+  let measuredProfile;
   const commandCatalog = [...catalog,
     { id_comando: 48, codigo: 8, nombre: 'DERECHA', activo: true, descripcion: null },
     { id_comando: 144, codigo: 64, nombre: 'DEMO_ORIGINAL', activo: true, descripcion: null }]
@@ -179,6 +180,10 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
           renewedAt.push(Date.now());
           if (socketTurns) {
             fallbackRenewals++;
+            if (measuredProfile) {
+              await new Promise(resolve => setTimeout(resolve, measuredProfile.httpRtt));
+              return route.abort('failed').catch(() => {});
+            }
             if (slowRenewals && droppedRenewal) {
               await new Promise(resolve => setTimeout(resolve, 1120));
             }
@@ -217,14 +222,18 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
           expect(message.permiso_control).toBe(permit);
           renewedAt.push(Date.now());
         }
-        const elapsed = acquiring ? 350 : renewedAt.length % 2 ? 75 : 390;
+        const measured = !acquiring && measuredProfile?.replies[measuredProfile.requests++];
+        const elapsed = acquiring ? 350 : measured?.[0] ?? (renewedAt.length % 2 ? 75 : 390);
         const response = { tipo_evento: 'turno_fisico', id_vehiculo: 1, intento: message.intento,
-          resultado: 'ok', permiso_control: permit, vigencia_ms: acquiring ? 3150 : 3500,
-          procesamiento_ms: elapsed };
+          resultado: 'ok', permiso_control: permit, vigencia_ms: acquiring ? 3150 : measured?.[1] ?? 3500,
+          procesamiento_ms: measured ? 0 : elapsed };
         const lapse = !acquiring && slowRenewals && !droppedRenewal;
-        if (lapse) droppedRenewal = true;
-        await new Promise(resolve => setTimeout(resolve, lapse ? 1300 : elapsed));
         if (slowRenewals) slowRenewalsCompleted++;
+        if (lapse) {
+          droppedRenewal = true;
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, elapsed));
         socket.send(JSON.stringify(response));
       });
     });
@@ -303,6 +312,20 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
     });
     if (socketTurns) await expect.poll(() => fallbackRenewals).toBeGreaterThan(0);
     else await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
+    if (socketTurns) {
+      for (const [httpRtt, replies] of [
+        [854, [[159, 3143], [754, 2492], [1004, 2744]]],
+        [1060, [[403, 3350], [757, 2704], [1003, 2962]]],
+      ]) {
+        const before = fallbackRenewals;
+        const profile = measuredProfile = { httpRtt, replies, requests: 0 };
+        await expect.poll(() => profile.requests).toBeGreaterThan(3);
+        expect(fallbackRenewals).toBeGreaterThan(before);
+        await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+        expect(posts).toHaveLength(0);
+      }
+      measuredProfile = undefined;
+    }
     await feed([left, right]);
     await expect(gestureStatus).toContainText('DETENER');
     await feed([left, up]);

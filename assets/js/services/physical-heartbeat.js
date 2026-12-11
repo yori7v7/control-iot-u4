@@ -4,7 +4,10 @@ export const LEASE_MS = 3500; // The installed server remains the authority.
 const INTERVAL_MS = 650;
 const RETRY_MS = 140;
 const REQUEST_MS = 2400;
+const BACKUP_DELAY_MS = 900;
 export const leaseClock = () => performance.timeOrigin + performance.now();
+const isTransient = error => ['timeout', 'network'].includes(error.kind) || [502, 503, 504].includes(error.status);
+const timeout = () => Object.assign(new Error('El servidor aún no confirmó el turno.'), { kind: 'timeout' });
 
 export function leaseDeadline(proof, started, received = leaseClock()) {
   if (!Number.isInteger(proof.vigencia_ms)) return started + LEASE_MS;
@@ -45,6 +48,7 @@ export function maintainLease(api, permit, grantedSince, onLost, {
         signal: scope.signal, timeoutMs: Math.min(REQUEST_MS, budget),
       });
       if (scope.signal.aborted) return;
+      if (clock() >= expires) { fail('Venció el turno físico.'); return; }
       if (result.permiso_control !== permit) {
         fail('La respuesta de renovación no corresponde al turno físico.');
         return;
@@ -59,13 +63,15 @@ export function maintainLease(api, permit, grantedSince, onLost, {
         }
       }
       // A reply confirms that the server renewed this exact permit before it expired.
-      expires = leaseDeadline(result, started, clock());
-      if (expires <= clock()) { fail('Venció el turno físico.'); return; }
+      const received = clock();
+      const sent = Math.min(received, Math.max(started, result.sentAt ?? started));
+      expires = leaseDeadline(result, sent, received);
+      if (expires <= received) { fail('Venció el turno físico.'); return; }
       onProof(expires);
       timer = setTimeout(renew, delay(started));
     } catch (error) {
       if (scope.signal.aborted) return;
-      const transient = ['timeout', 'network'].includes(error.kind) || [502, 503, 504].includes(error.status);
+      const transient = isTransient(error);
       if (transient && ownerAlive() && clock() + RETRY_MS < expires) {
         timer = setTimeout(renew, RETRY_MS);
       } else {
@@ -78,17 +84,56 @@ export function maintainLease(api, permit, grantedSince, onLost, {
   return close;
 }
 
-export function renewWithFallback(api, renew) {
+export function renewWithFallback(api, renew, clock = leaseClock) {
   if (!renew) return api;
-  return { async maintainPhysicalControl(token, options) {
-    const started = leaseClock();
-    try { return await renew(token, { timeoutMs: Math.min(900, options.timeoutMs) }); }
-    catch (error) {
-      if (![undefined, 502, 503, 504].includes(error.status)) throw error;
-      const remaining = options.timeoutMs - (leaseClock() - started);
-      if (remaining <= 0 || options.signal.aborted) throw error;
-      return api.maintainPhysicalControl(token, { ...options, timeoutMs: remaining });
-    }
+  return { maintainPhysicalControl(token, { signal, timeoutMs }) {
+    const until = clock() + timeoutMs;
+    const attempt = new AbortController();
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let backupStarted = false;
+      let failures = 0;
+      const deadline = setTimeout(() => finish(timeout()), timeoutMs);
+      const hedge = setTimeout(startBackup, BACKUP_DELAY_MS);
+      const cancel = () => finish(signal.reason);
+
+      function finish(error, proof) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(hedge);
+        clearTimeout(deadline);
+        signal?.removeEventListener('abort', cancel);
+        attempt.abort();
+        if (error) reject(error);
+        else resolve(proof);
+      }
+
+      async function request(send, primary) {
+        const sentAt = clock();
+        if (sentAt >= until) { finish(timeout()); return; }
+        try {
+          const proof = await send(token, { timeoutMs: until - sentAt, signal: attempt.signal });
+          if (clock() >= until) finish(timeout());
+          else finish(undefined, { ...proof, sentAt });
+        } catch (error) {
+          if (finished) return;
+          if (!isTransient(error) || ++failures === 2) finish(error);
+          else if (primary) startBackup();
+        }
+      }
+
+      function startBackup() {
+        if (finished || backupStarted || clock() >= until) return;
+        backupStarted = true;
+        void request(api.maintainPhysicalControl.bind(api), false);
+      }
+
+      if (signal?.aborted) cancel();
+      else {
+        signal?.addEventListener('abort', cancel, { once: true });
+        void request(renew, true);
+      }
+    });
   } };
 }
 
@@ -99,17 +144,24 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
   const pageApi = renewWithFallback(api, renew);
   let worker;
   try {
-    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=4', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=5', import.meta.url), { type: 'module' });
   } catch {
     return maintainLease(pageApi, permit, grantedSince, onLost, settings);
   }
   let closeRenewal;
   let closed = false;
   let workerReady = false;
+  let relay;
+
+  function cancelRelay() {
+    relay?.controller.abort();
+    relay = undefined;
+  }
 
   function stopWorker() {
     clearTimeout(boot);
     clearInterval(pulse);
+    cancelRelay();
     worker.terminate();
   }
 
@@ -151,14 +203,24 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
     else if (data.type === 'owner_probe' && ownerAlive()) {
       worker.postMessage({ type: 'pulse', at: leaseClock(), probe: data.id });
     }
+    else if (data.type === 'renew_cancel' && relay?.id === data.id) {
+      cancelRelay();
+    }
     else if (data.type === 'renew' && renew && ownerAlive()) {
-      void renew(permit, { timeoutMs: data.timeoutMs }).then(
+      cancelRelay();
+      const request = relay = { id: data.id, controller: new AbortController() };
+      void renew(permit, { timeoutMs: data.timeoutMs, signal: request.controller.signal }).then(
         proof => {
-          if (closed) return;
+          if (relay !== request) return;
+          relay = undefined;
           if (!ownerAlive()) { fail('La conexión o la sesión dejaron de estar activas.'); return; }
           worker.postMessage({ type: 'result', id: data.id, proof, at: leaseClock() });
         },
-        error => { if (!closed) worker.postMessage({ type: 'result', id: data.id, status: error.status }); },
+        error => {
+          if (relay !== request) return;
+          relay = undefined;
+          worker.postMessage({ type: 'result', id: data.id, status: error.status, kind: error.kind });
+        },
       );
     }
   });

@@ -3,8 +3,8 @@ import { DashboardView } from '../ui/DashboardView.js';
 import { ConnectionIndicators } from '../ui/ConnectionIndicators.js';
 import { ApiClient } from '../services/ApiClient.js';
 import { ConnectionService } from '../services/ConnectionService.js';
-import { WebSocketClient } from '../services/WebSocketClient.js?v=4';
-import { startBrowserHeartbeat } from '../services/physical-heartbeat.js?v=4';
+import { WebSocketClient } from '../services/WebSocketClient.js?v=5';
+import { startBrowserHeartbeat } from '../services/physical-heartbeat.js?v=5';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { mountGestures } from '../modalities/gestures.js';
 import { mountSensors } from '../modalities/sensors.js';
@@ -14,7 +14,7 @@ import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } 
 import { createTwinRenderer } from './twin-renderer.js';
 import { createTwinArbiter } from './twin-arbiter.js';
 import { createTwinHorn } from './twin-horn.js';
-import { createTwinSync } from './twin-sync.js?v=4';
+import { createTwinSync } from './twin-sync.js?v=5';
 
 const controls = { gestures: mountGestures, sensors: mountSensors, voice: mountVoice };
 const commandCodes = Object.fromEntries(Object.entries(TWIN_COMMANDS).map(([code, key]) => [key, Number(code)]));
