@@ -8,8 +8,6 @@ import { CONFIG } from './source/gestures/config.js';
 import { createHandOverlay } from './hand-overlay.js';
 import { isTwinDirection } from '../twin/twin-motion.js';
 
-const unsafeTracking = new Set(['lost', 'ambiguous', 'conflict']);
-
 export function mountGestures(panel, source, wake, { CameraInput = Camera, Tracker = HandTracker,
   physical = () => false } = {}) {
   const video = panel.querySelector('video');
@@ -125,7 +123,9 @@ export function mountGestures(panel, source, wake, { CameraInput = Camera, Track
       else if (result.evidence !== 'compatible') strictLightAt = now;
       if (stalledSince !== undefined) result.since = stalledSince;
       neutralFrame = fists;
-      const unsafe = unsafeTracking.has(result.kind);
+      // The recognizer already bounds intermittent loss and ambiguity. A
+      // conflict requests STOP on its first frame.
+      const unsafe = result.kind === 'conflict';
       if ((unsafe && !trackingBlocked) || (result.kind === 'auxiliary' && previous !== null)) {
         source.send(0, { rearm: false });
       }

@@ -32,11 +32,10 @@ const directions = {
 };
 export const isTwinDirection = code => Object.hasOwn(directions, code);
 const neutral = [0, 0];
-const demoSteps = [[1, 700], [5, 900], [0, 300], [8, 550], [10, 900], [2, 650]];
 export const TWIN_ORIGINAL_PULSE_MS = 300;
-export const TWIN_ORIGINAL_SIMULATION_MS = demoSteps.reduce((total, [, ms]) => total + ms, 0);
 export const TWIN_ORIGINAL_ESTIMATE_MS = 15000;
-const physicalDemoSteps = demoSteps.map(([code, ms]) => [code, ms * TWIN_ORIGINAL_ESTIMATE_MS / TWIN_ORIGINAL_SIMULATION_MS]);
+const liftCycleMs = TWIN_ORIGINAL_ESTIMATE_MS / 3;
+const liftTravelMeters = 0.010;
 const turnRadiusMeters = 0.085;
 const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 const limits = TWIN_MOTION_LIMITS;
@@ -64,6 +63,8 @@ export function createTwinMotion(model, {
 } = {}) {
   const origin = model.position.clone();
   const heading = model.rotation.y;
+  const carriage = model.getObjectByName('fork-carriage');
+  const restHeight = carriage.position.y;
   const wheels = ['front', 'rear'].flatMap(axle => ['left', 'right'].map(side => {
     const wheel = model.getObjectByName(`${axle}-${side}-wheel`);
     const roll = wheel.getObjectByName(`${wheel.name}-roll`);
@@ -79,7 +80,7 @@ export function createTwinMotion(model, {
   let fast = false;
 
   function snapshot() {
-    const current = order?.timeline.find(step => step.until > now);
+    const current = order?.timeline?.find(step => step.until > now);
     const code = current?.code ?? 0;
     const { linear, angular } = velocities(code, fast);
     const hornRemainingMs = Math.max(0, hornUntil - now);
@@ -99,9 +100,21 @@ export function createTwinMotion(model, {
   }
 
   function cancel(reason) {
+    carriage.position.y = restHeight;
     order = null;
     hornUntil = now;
     idleState = reason;
+  }
+
+  function estimateLift() {
+    if (now >= order.until) {
+      carriage.position.y = restHeight;
+      order = null;
+      idleState = 'finalizado';
+      return;
+    }
+    const phase = ((now - order.start) % liftCycleMs) / liftCycleMs;
+    carriage.position.y = restHeight + liftTravelMeters * (1 - Math.cos(2 * Math.PI * phase)) / 2;
   }
 
   function applyStep(code, seconds, confirmed) {
@@ -128,6 +141,10 @@ export function createTwinMotion(model, {
     if (!Number.isFinite(timestamp) || timestamp <= now) return snapshot();
     const from = now;
     now = timestamp;
+    if (order?.kind === 'demostracion') {
+      estimateLift();
+      return snapshot();
+    }
     if (now - from > limits.interruptGapMs) {
       // A long gap never replays a pending command or advances its pose.
       if (order?.confirmed) {
@@ -172,12 +189,16 @@ export function createTwinMotion(model, {
 
     advance();
     if (code === 64 && order?.kind === 'demostracion') return snapshot();
-    if (directional) order = { ...makeOrder([[code, durationMs]], now), confirmed };
+    if (directional) {
+      carriage.position.y = restHeight;
+      order = { ...makeOrder([[code, durationMs]], now), confirmed };
+    }
     if (code === 64) {
-      const steps = confirmed ? physicalDemoSteps : demoSteps;
       const age = Math.max(0, Number(options?.demoAgeMs) || 0);
-      const estimated = makeOrder(steps, now - age, 'demostracion');
-      if (estimated.until > now) order = { ...estimated, confirmed };
+      if (age >= TWIN_ORIGINAL_ESTIMATE_MS) return snapshot();
+      const start = now - age;
+      order = { kind: 'demostracion', start, until: start + TWIN_ORIGINAL_ESTIMATE_MS };
+      estimateLift();
     }
     if (code === 16) lights = !lights;
     if (code === 32) fast = !fast;
@@ -198,6 +219,7 @@ export function createTwinMotion(model, {
       throw new RangeError('Secuencia local inválida');
     }
     advance();
+    carriage.position.y = restHeight;
     order = makeOrder(steps, now, 'programa');
     return snapshot();
   }

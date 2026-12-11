@@ -33,7 +33,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: command -v google-chrome || npx playwright install --with-deps chrome
-      - run: npm run test:browser -- --workers=1 --retries=0 assets/tests/twin-console.spec.js assets/tests/twin-sensors.spec.js assets/tests/twin-real.spec.js
+      - run: npm run test:browser -- --workers=1 --retries=0 assets/tests/twin-console.spec.js assets/tests/twin-preview.spec.js assets/tests/twin-sensors.spec.js assets/tests/twin-real.spec.js
       - name: Preparar CONTROL y su beta
         run: |
           if [ "$GITHUB_REF_NAME" = main ]; then

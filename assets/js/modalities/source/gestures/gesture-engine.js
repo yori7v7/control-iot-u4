@@ -169,6 +169,25 @@ export function sector(degrees, previous = null, extra = CONFIG.hysteresis) {
   return DIRECTIONS[Math.floor((wrap(degrees) + 22.5) / 45) % 8][0];
 }
 
+function calibratedAngle(angle, calibration, sign) {
+  const relative = wrap(angle - (calibration?.angleOffset ?? 0));
+  const rawRight = calibration?.references?.rawRight;
+  if (!Number.isFinite(rawRight)) return relative;
+  const measured = wrap(sign * rawRight - (calibration.angleOffset ?? 0));
+  const axis = Math.max(78, Math.min(102, measured));
+  const halfTurn = relative >= 180 ? 180 : 0;
+  const withinHalf = relative - halfTurn;
+  return halfTurn + (withinHalf <= axis
+    ? withinHalf * 90 / axis
+    : 90 + (withinHalf - axis) * 90 / (180 - axis));
+}
+
+function commandSector(degrees, previous) {
+  const nearest = sector(degrees, null, 0);
+  const index = DIRECTIONS.findIndex(([code]) => code === nearest);
+  return nearest === previous || angularDistance(degrees, index * 45) <= 18.5 ? nearest : null;
+}
+
 const pose = info => info.posture.map(value => value === 'ext' ? 'E' : value === 'flex' ? 'F' : '?').join('');
 const within = (value, [low, high]) => value >= low && value <= high;
 function naturalFist(info) {
@@ -269,16 +288,18 @@ export function analyzeHands(identity, { aspect = 1, calibration = null, previou
   const { Left: left, Right: right } = bySide;
   const view = right?.view ?? detections.find(detection => detection.side === 'Right' && detection.view)?.view;
   const operatorAngle = view?.angle ?? null;
-  const degrees = operatorAngle === null ? null : wrap(operatorAngle - (calibration?.angleOffset ?? 0));
+  const degrees = operatorAngle === null ? null : calibratedAngle(operatorAngle, calibration, sign);
   const paired = !ambiguous && left?.fist && !!right;
   const angularSector = degrees === null ? null : sector(degrees, paired ? previous : previousPreview, config.hysteresis);
-  if (right) Object.assign(right, rightGesture(right, angularSector));
+  const directionalCommand = calibration?.references && degrees !== null
+    ? commandSector(degrees, paired ? previous : null) : angularSector;
+  if (right) Object.assign(right, rightGesture(right, directionalCommand));
   if (left) Object.assign(left, leftGesture(left, config, retainLights));
   const rightCode = right?.candidate ?? null;
   const auxiliary = left?.candidate ?? null;
   const payload = { bySide, detections, degrees, angularSector, operatorAngle, rightCode, auxiliary, leftNeutral: left?.fist === true,
     rightNeutral: right?.fist === true, code: null, reason: null };
-  if (ambiguous) return { ...payload, kind: 'ambiguous', reason: detections.find(d => d.reason).reason };
+  if (ambiguous) return { ...payload, kind: 'ambiguous', reason: detections.find(d => d.reason)?.reason ?? 'Lateralidad dudosa.' };
   if (!left || !right) return { ...payload, kind: 'lost',
     reason: left ? 'Falta la mano derecha.' : right ? 'Falta la mano izquierda.' : 'Muestra ambas manos.' };
   if (left.fist && right.fist) return { ...payload, kind: 'stop', code: 0 };

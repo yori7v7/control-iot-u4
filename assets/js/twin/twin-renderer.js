@@ -10,7 +10,9 @@ const inspectionDirections = {
   front: [0, 0, 1], rear: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0],
   top: [0, 1, 0], bottom: [0, -1, 0],
 };
-const orbitDirection = new Vector3(1.1, 0.57, 0.86).normalize();
+const orbitHome = Object.freeze(new Vector3(1.1, 0.57, 0.86).normalize().toArray());
+const up = new Vector3(0, 1, 0);
+const fitOrbit = aspect => Math.min(0.65, Math.max(0.235, 0.247 / aspect));
 
 function createEnvironment(renderer) {
   const generator = new PMREMGenerator(renderer);
@@ -83,13 +85,17 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
   const center = bounds.getCenter(new Vector3());
   const modelCenter = model.worldToLocal(center.clone());
   const size = bounds.getSize(new Vector3());
+  const carriage = model.getObjectByName('fork-carriage');
+  let liftHeight = carriage?.position.y;
   const followedPosition = model.position.clone();
   const movement = new Vector3();
   const cameraShift = new Vector3();
-  let followedHeading = model.rotation.y;
+  const homeHeading = model.rotation.y;
+  let followedHeading = homeHeading;
   const controls = new OrbitControls(orbit, canvas);
   controls.target.copy(center);
   controls.enablePan = false;
+  controls.enableDamping = false;
   controls.zoomSpeed = 0.8;
   controls.minDistance = 0.080;
   controls.maxDistance = 0.9;
@@ -106,6 +112,10 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
     frame = requestAnimationFrame(timestamp => {
       const animating = onFrame?.(timestamp);
       followModel();
+      if (liftHeight !== carriage?.position.y) {
+        liftHeight = carriage.position.y;
+        renderer.shadowMap.needsUpdate = true;
+      }
       const camera = view === 'orbit' ? orbit : inspection;
       ground.visible = grid.visible = camera.position.y > 0.012 && view === 'orbit';
       renderer.render(scene, camera);
@@ -129,7 +139,7 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
     model.localToWorld(cameraShift).sub(center);
     center.add(cameraShift);
     orbit.position.add(cameraShift);
-    controls.target.copy(center);
+    controls.target.add(cameraShift);
     if (view !== 'orbit' && rotated) frameInspection();
     else inspection.position.add(cameraShift);
     renderer.shadowMap.needsUpdate = true;
@@ -160,40 +170,52 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
     const { clientWidth: width, clientHeight: height } = host;
     if (!width || !height) return;
     aspect = width / height;
-    const fit = Math.min(0.65, Math.max(0.235, 0.247 / aspect));
+    followModel();
+    const fit = fitOrbit(aspect);
     if (orbitFit) {
-      const direction = orbit.position.clone().sub(center).multiplyScalar(fit / orbitFit);
+      const direction = orbit.position.clone().sub(controls.target).multiplyScalar(fit / orbitFit);
       direction.clampLength(controls.minDistance, controls.maxDistance);
-      orbit.position.copy(center).add(direction);
-    } else {
-      orbit.position.copy(center).addScaledVector(orbitDirection, fit);
+      orbit.position.copy(controls.target).add(direction);
     }
+    const firstFit = !orbitFit;
     orbitFit = fit;
     orbit.aspect = aspect;
     orbit.updateProjectionMatrix();
-    controls.update();
+    if (firstFit && view === 'orbit') resetView();
+    else controls.update();
     if (view !== 'orbit') frameInspection();
     renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height, false);
     invalidate();
   }
 
+  function resetView() {
+    followModel();
+    view = 'orbit';
+    controls.enabled = true;
+    inspectionZoom = 1;
+    controls.target0.copy(center);
+    controls.position0.fromArray(orbitHome).applyAxisAngle(up, followedHeading - homeHeading)
+      .multiplyScalar(orbitFit || fitOrbit(aspect)).add(center);
+    controls.zoom0 = 1;
+    controls.reset();
+    invalidate();
+  }
+
   function setView(next) {
     if (next !== 'orbit' && !Object.hasOwn(inspectionDirections, next)) throw new RangeError('Vista desconocida');
+    if (next === 'orbit') { resetView(); return; }
     view = next;
-    controls.enabled = next === 'orbit';
+    controls.enabled = false;
     inspectionZoom = 1;
-    if (next === 'orbit') {
-      orbit.position.copy(center).addScaledVector(orbitDirection, orbitFit);
-      controls.update();
-    } else frameInspection();
+    frameInspection();
     invalidate();
   }
 
   function zoom(factor) {
     if (view === 'orbit') {
-      const direction = orbit.position.clone().sub(center).multiplyScalar(1 / factor);
-      orbit.position.copy(center).add(direction.clampLength(controls.minDistance, controls.maxDistance));
+      const direction = orbit.position.clone().sub(controls.target).multiplyScalar(1 / factor);
+      orbit.position.copy(controls.target).add(direction.clampLength(controls.minDistance, controls.maxDistance));
       controls.update();
     } else {
       inspectionZoom = Math.max(0.65, Math.min(2.5, inspectionZoom * factor));
@@ -208,10 +230,10 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
     if (!Object.hasOwn(axes, event.key)) return;
     event.preventDefault();
     const [theta, phi] = axes[event.key];
-    const position = new Spherical().setFromVector3(orbit.position.clone().sub(center));
+    const position = new Spherical().setFromVector3(orbit.position.clone().sub(controls.target));
     position.theta += theta;
     position.phi += phi;
-    orbit.position.setFromSpherical(position.makeSafe()).add(center);
+    orbit.position.setFromSpherical(position.makeSafe()).add(controls.target);
     controls.update();
     invalidate();
   }
@@ -243,7 +265,7 @@ export function createTwinRenderer(host, model, { onContextChange, onFrame, grid
   resize();
 
   // The calling application retains ownership of model geometry and materials.
-  return { setView, zoom, invalidate, dispose() {
+  return { setView, resetView, zoom, invalidate, dispose() {
     observer.disconnect();
     controls.dispose();
     canvas.removeEventListener('keydown', onKey);

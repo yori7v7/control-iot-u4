@@ -77,6 +77,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const indicators = new ConnectionIndicators(document);
   const poseReset = select('[data-pose-reset]');
   const cameraView = select('[data-camera-view]');
+  const cameraReset = select('[data-camera-reset]');
   const fullscreen = select('[data-camera-full]');
   const model = createForkliftModel();
   const motion = createTwinMotion(model, {
@@ -141,7 +142,7 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const arbiter = createTwinArbiter({
     motion,
     real: () => real,
-    inputEnabled: () => !remoteMode() || Boolean(real?.armed()),
+    inputEnabled: () => !document.hidden && (!remoteMode() || Boolean(real?.armed())),
     onChange: render,
     onCommand(code, source) {
       lastCommand = code === null ? 'Recorrido de práctica' : commandLabel(code);
@@ -191,7 +192,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
         (remoteMode() && !real?.armed() && !retainGestures())) return;
     const panel = panels.find(item => item.dataset.twinPanel === mode);
     arbiter.select(mode, source => mode === 'manual' ? manualMode(source)
-      : controls[mode](panel, source, wake, { voiceToken, physical: physicalMode }));
+      : controls[mode](panel, source, wake, { voiceToken, physical: physicalMode,
+        onMicrophoneSettled: () => { if (document.hidden) suspend(); },
+      }));
     stop.disabled = false;
   }
 
@@ -208,7 +211,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
     localHistory.hidden = remote || !monitoring;
     inputs.hidden = monitoring;
-    select('[data-q6-local-only]').hidden = !remote || realState?.codes.includes(64);
+    select('[data-q6-unavailable]').hidden = !remote || !realState?.ready ||
+      realState.dispatch?.estado !== 'disponible_con_ack' || realState.codes.includes(64);
     select('[data-sensor-code="64"]').disabled = remote && !real?.canSend(64);
     for (const panel of panels) {
       panel.hidden = panel.dataset.twinPanel !== input.value ||
@@ -442,7 +446,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     if (['', '#control', '#monitoreo'].includes(location.hash)) changeView(true);
   }, options);
   function suspend() {
-    arbiter.release();
+    if (retainGestures()) arbiter.stop({ remote: false, record: false });
+    else arbiter.release({ remote: false });
     if (real) real.stop({ disarm: true, reason: 'Control suspendido. Actívalo nuevamente cuando estés listo.' });
   }
 
@@ -464,7 +469,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   document.addEventListener('visibilitychange', () => {
     if (activeView === 'monitoreo') {
       if (!document.hidden) wake();
-    } else if (document.hidden) suspend();
+    } else if (document.hidden) {
+      // A microphone permission prompt can temporarily obscure the document.
+      // Only keep a signed turn if the vehicle is neutral and inputs stay blocked.
+      if (!(arbiter.microphonePending() && real?.neutral())) suspend();
+    }
     else selectMode();
   }, options);
   document.addEventListener('keydown', event => {
@@ -501,9 +510,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }, options);
   poseReset.addEventListener('click', () => { if (motion.resetPose()) wake(); }, options);
   cameraView.addEventListener('change', () => renderer?.setView(cameraView.value), options);
-  select('[data-camera-reset]').addEventListener('click', () => {
+  // Keep a held keyboard command on its controller when the camera is reset by mouse.
+  cameraReset.addEventListener('mousedown', event => event.preventDefault(), options);
+  cameraReset.addEventListener('click', () => {
     cameraView.value = 'orbit';
-    renderer?.setView('orbit');
+    renderer?.resetView();
   }, options);
   for (const button of section.querySelectorAll('[data-camera-zoom]')) {
     button.addEventListener('click', () => renderer?.zoom(button.dataset.cameraZoom === 'in' ? 1.2 : 1 / 1.2), options);

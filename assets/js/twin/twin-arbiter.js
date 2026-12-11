@@ -79,6 +79,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
       alive,
       enabled: inputEnabled,
       stopping: () => real()?.stopping?.() === true,
+      neutralize: () => { if (alive() && inputEnabled()) stop({ reset: false, record: false }); },
       ticket: () => epoch,
       send: (code, options) => submit(false, code, options),
       holdDirection: code => submit(true, code),
@@ -102,6 +103,7 @@ export function createTwinArbiter({ motion, onChange, onCommand = () => {}, real
   }
 
   return { select, release, stop, play, setBlocked,
+    microphonePending: () => current?.mode === 'voice' && current.adapter?.microphonePending?.() === true,
     tick(timestamp) {
       const watching = Boolean(current?.adapter?.watch?.(timestamp));
       return { state: publish(motion.advance(timestamp)), watching };

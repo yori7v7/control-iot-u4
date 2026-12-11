@@ -20,6 +20,8 @@ Los ocho códigos direccionales tienen un máximo de 5000 ms para mando, gestos 
 
 Las prácticas 5.1, 5.2 y 5.3 abren el mismo CONTROL físico embebido desde su visor compartido, con la modalidad propia preseleccionada. El control embebido conserva los permisos y el turno exclusivo del comprador. Cerrar el panel solicita DETENER y desarma el control.
 
+El pulso eléctrico Q6 dura **300 ms** y se envía una sola vez. La secuencia autónoma del montacargas dura aproximadamente **15 s** según la observación del operador. Todos los visores estiman **15 000 ms**, con tres ciclos de elevación y descenso del carro portahorquillas de cinco segundos cada uno y amplitud visual de 10 mm. El ACK firmado correlacionado fija el inicio de la estimación física. En registro lógico se usa el instante del evento WSS y en simulación se usa el reloj local. DETENER interrumpe la estimación de inmediato. La altura representa una animación y carece de telemetría física.
+
 ## Terminal 1 · EC2 · Windows PowerShell como administrador
 
 Con el montacargas y el transmisor apagados, copia el paquete con la unidad C de la laptop redirigida en RDP y ejecuta la verificación de solo lectura.

@@ -2,7 +2,7 @@ import { movementMatches } from '../controllers/CommandService.js';
 import { Command } from '../models/Command.js';
 import { maintainLease } from '../services/physical-heartbeat.js';
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits,
-  TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS, TWIN_ORIGINAL_SIMULATION_MS } from './twin-motion.js';
+  TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS } from './twin-motion.js';
 import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';
 
 const FRESH_MS = 30000;
@@ -266,11 +266,13 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (!snapshot || scope.signal.aborted) return;
     if (reconciling?.version === connection) return;
     const version = connection;
+    const attempt = armAttempt;
     const slot = { version };
     reconciling = slot;
+    const current = () => !scope.signal.aborted && version === connection && attempt === armAttempt;
     void (async () => {
       const dispatch = await api.getDispatch(options);
-      if (scope.signal.aborted || version !== connection) return;
+      if (!current()) return;
       const first = !state.ready;
       if (!first && dispatch.revision_comandos !== undefined &&
           dispatch.revision_comandos === state.dispatch?.revision_comandos) {
@@ -281,7 +283,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       const [rows, stored, demos] = await Promise.all([api.getCommands(options),
         first ? api.getVehicleState(options) : state.stored,
         first ? api.getDemos(options) : state.demos]);
-      if (scope.signal.aborted || version !== connection) return;
+      if (!current()) return;
       const next = catalogFor(rows, vehicleId, controlMode === 'physical'
         ? dispatch.demo_original === true : inhibited(dispatch) && dispatch.demo_original_logica === true);
       if (state.armed && [...catalog.values()].some(command => next.get(command.code)?.id !== command.id)) {
@@ -299,11 +301,12 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         : undefined);
       if (first) history();
     })().catch(error => {
-      if (version === connection && !scope.signal.aborted) {
+      if (current()) {
         const accessLost = !sessionValid() || [401, 403, 404].includes(error.status);
+        const transient = ['network', 'timeout'].includes(error.kind) || [502, 503, 504].includes(error.status);
         // The authenticated renewal verifies the turn while a status request has a transient failure.
         if (state.ws === 'connected' && (lease || physicalReady(state.dispatch)) &&
-            !accessLost && ['network', 'timeout'].includes(error.kind)) {
+            !accessLost && transient) {
           publish('WSS sigue en línea. Consulta de estado pendiente.');
         } else unsafe('Permisos o estado sin verificar. Control suspendido.', accessLost);
       }
@@ -329,8 +332,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       return;
     }
     if (event.codigo === 64) {
-      const estimated = event.fisico ? TWIN_ORIGINAL_ESTIMATE_MS : TWIN_ORIGINAL_SIMULATION_MS;
-      originalUntil = Math.max(originalUntil, elapsed() + estimated - (demoAgeMs ?? 0));
+      originalUntil = elapsed() + TWIN_ORIGINAL_ESTIMATE_MS - (demoAgeMs ?? 0);
     }
     if (isTwinDirection(event.codigo) || event.codigo === 64) stopRecorded = false;
     onPose(event.codigo, { durationMs, ...(demoAgeMs !== undefined && { demoAgeMs }) }, event);
@@ -409,7 +411,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (event.tipo_evento === 'movimiento') {
       state.stored = { comando: event.comando };
       if (event.codigo === 64 && event.duracion_ms === TWIN_ORIGINAL_PULSE_MS && !stopPending &&
-          now() - time < TWIN_ORIGINAL_SIMULATION_MS) {
+          now() - time < TWIN_ORIGINAL_ESTIMATE_MS) {
         animate(event, event.duracion_ms, Math.max(0, now() - time));
       }
       if (event.codigo === 0) {
@@ -584,7 +586,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (code === 64) {
       if (originalPending()) return false;
       durationMs = TWIN_ORIGINAL_PULSE_MS;
-      originalUntil = elapsed() + (lease ? TWIN_ORIGINAL_ESTIMATE_MS : TWIN_ORIGINAL_SIMULATION_MS);
+      originalUntil = elapsed() + TWIN_ORIGINAL_ESTIMATE_MS;
     } else if (lease && originalPending() && code !== 128) return false;
     const directional = isTwinDirection(code);
     if (directional) {
@@ -607,6 +609,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   void groq();
 
   return { arm, canArm, stop, send, armed: () => state.armed,
+    neutral: () => state.armed && Boolean(lease) && !mayNeedStop && !stopPending && !waiting,
     stopping: () => stopPending,
     canSend: code => state.armed && canArm() && catalog.has(code) && !demo && !remoteDemo &&
       (!originalPending() || (code !== 64 && (!lease || code === 128))),

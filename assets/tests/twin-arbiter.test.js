@@ -124,12 +124,12 @@ test('las cuatro modalidades registran una sola activación local de DEMO origin
     assert.equal(source.send(64), true);
     tick(1400);
     assert.equal(source.send(64), false);
-    assert.equal(motion.snapshot().remainingMs, 2600);
+    assert.equal(motion.snapshot().remainingMs, 13600);
     assert.deepEqual(commands, [64]);
     source.send(0);
     assert.equal(motion.snapshot().pending, false);
     assert.equal(source.send(64), true);
-    tick(4000);
+    tick(15000);
     assert.equal(motion.snapshot().state, 'finalizado');
     assert.deepEqual(commands, [64, 0, 64]);
   }

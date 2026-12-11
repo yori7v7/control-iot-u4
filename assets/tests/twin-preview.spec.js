@@ -36,6 +36,8 @@ test('el visor renderiza la órbita, el zoom y seis vistas sin transporte extern
   await afterPaint(page);
   expect((await canvas.screenshot(hideOverlays)).equals(initial)).toBeFalsy();
   await page.getByRole('button', { name: 'Restablecer' }).click();
+  await afterPaint(page);
+  expect((await canvas.screenshot(hideOverlays)).equals(initial)).toBeTruthy();
   const unique = new Set();
   for (const [label, file] of Object.entries(views)) {
     const button = page.getByRole('button', { name: label, exact: true });

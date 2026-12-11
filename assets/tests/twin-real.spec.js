@@ -133,7 +133,9 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
   const renewedAt = [];
   let slowRenewals = false;
   let slowRenewalsCompleted = 0;
-  const commandCatalog = [...catalog, { id_comando: 48, codigo: 8, nombre: 'DERECHA', activo: true, descripcion: null }]
+  const commandCatalog = [...catalog,
+    { id_comando: 48, codigo: 8, nombre: 'DERECHA', activo: true, descripcion: null },
+    { id_comando: 144, codigo: 64, nombre: 'DEMO_ORIGINAL', activo: true, descripcion: null }]
     .map(row => ({ ...row, id_vehiculo: 1 }));
   const timestamp = () => new Date().toISOString();
   const share = event => { for (const socket of [sockets[0], sockets.at(-1)]) socket.send(JSON.stringify(event)); };
@@ -156,7 +158,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
         '/plataforma/sesion': { rol: 'usuario', token: observing ? 'observador-fixture' : 'control-fixture',
           nombre: 'Comprador', vence: new Date(Date.now() + 60000).toISOString() },
         '/plataforma/vehiculos': [{ id_vehiculo: 1, nombre: 'RC-IOT-001' }],
-        [unit + '/despacho']: { ...dispatch, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true },
+        [unit + '/despacho']: { ...dispatch, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1',
+          dispositivo_listo: true, demo_original: true },
         [unit + '/comandos']: commandCatalog, [unit + '/historial']: [],
         [unit + '/demos']: [
           { id_demo: 1, id_vehiculo: 1, nombre: 'DEMO RC - Prueba 4.3', activo: true, descripcion: null },
@@ -300,6 +303,27 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await expect(page.locator('[data-record]')).toBeEnabled();
     await expect.poll(() => slowRenewalsCompleted).toBeGreaterThanOrEqual(2);
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    await page.evaluate(() => {
+      const media = navigator.mediaDevices;
+      const request = media.getUserMedia.bind(media);
+      media.getUserMedia = constraints => new Promise(resolve => {
+        window.finishMicPrompt = () => {
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+          resolve();
+        };
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }).then(() => request(constraints));
+    });
+    await page.locator('[data-record]').click();
+    await expect(page.locator('[data-voice-status]')).toHaveText('Solicitando micrófono…');
+    const micRenewal = renewedAt.length;
+    await expect.poll(() => renewedAt.length).toBeGreaterThan(micRenewal);
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    await page.evaluate(() => window.finishMicPrompt());
+    await expect(page.locator('[data-finish-recording]')).toBeEnabled();
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await modality.selectOption('manual');
     await expect(page.getByText('RC-IOT-001 · Unidad 1')).toBeVisible();
     const route = page.getByLabel('Recorrido guardado', { exact: true });
@@ -324,10 +348,31 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       .toBeLessThan(3.7);
     await expect(page.locator('[data-twin-state]')).toHaveText('Avanzar');
     await expect(monitor.locator('[data-twin-state]')).toHaveText('Avanzar');
+    await page.getByRole('button', { name: 'Restablecer vista' }).click();
+    await expect(page.locator('#joystick')).toBeFocused();
+    await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+    expect(posts).toHaveLength(5);
     await page.keyboard.up('ArrowUp');
     await expect.poll(() => posts.length).toBe(6);
     expect(posts[5].id_comando).toBe(87);
     sign(5);
+    const original = page.locator('[data-command="DEMO_ORIGINAL"]');
+    await expect(original).toBeEnabled();
+    await original.click();
+    await expect.poll(() => posts.length).toBe(7);
+    expect(posts[6]).toMatchObject({ id_comando: 144, duracion_ms: 300, permiso_control: permit });
+    sign(6);
+    sign(6);
+    for (const view of [page, monitor]) {
+      await expect(view.locator('[data-twin-state]')).toHaveText('DEMO original estimada');
+      const remaining = await view.locator('[data-twin-time]').innerText();
+      expect(parseFloat(remaining.replace(',', '.'))).toBeGreaterThan(10);
+    }
+    await stop.click();
+    await expect.poll(() => posts.length).toBe(8);
+    sign(7);
+    await expect(page.locator('[data-twin-state]')).toHaveText('Detenido');
+    await expect(monitor.locator('[data-twin-state]')).toHaveText('Detenido');
     sockets.at(-1).close();
     await expect(page.locator('[data-arm-status]')).toHaveText('Control desarmado');
   } finally {

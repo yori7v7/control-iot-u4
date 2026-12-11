@@ -320,7 +320,7 @@ export class CommandController {
 
   requestOperation(gesture) {
     const code = gesture.code;
-    if (code === 64 || !this.adapter.resolve(code)) {
+    if (!this.adapter.resolve(code)) {
       this.onNotice({ phase: 'unavailable', code,
         message: COMMANDS[code] + ' reconocido. Comando no disponible en esta modalidad de prueba.' });
       if (this.motionPossible || this.flight) this.stop('Se retiró la intención de desplazamiento.');

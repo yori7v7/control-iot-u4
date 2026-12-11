@@ -16,7 +16,7 @@ export const remoteVoiceHealth = local ? undefined : async ({ signal }) => {
 };
 
 export function mountVoice(panel, source, wake, { voiceToken = () => '',
-  service = voiceService, Recorder = AudioManager } = {}) {
+  service = voiceService, Recorder = AudioManager, onMicrophoneSettled = () => {} } = {}) {
   const get = name => panel.querySelector(`[data-${name}]`);
   const record = get('record');
   const finish = get('finish-recording');
@@ -35,6 +35,7 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
   let operation;
   let permit;
   let healthRequest;
+  let microphonePending = false;
   const proposals = new CommandController({
     now: () => performance.now(),
     change(state, message) {
@@ -171,11 +172,20 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
   }
 
   record.addEventListener('click', () => {
-    if (record.disabled) return;
+    if (record.disabled || !source.enabled() || source.stopping()) return;
+    source.neutralize();
+    if (source.stopping()) {
+      status.textContent = 'DETENER solicitado. Inicia la grabación cuando se confirme.';
+      return;
+    }
     const run = begin('GRABANDO');
     if (!run) return;
     status.textContent = 'Solicitando micrófono…';
-    void recorder.start(run.generation);
+    microphonePending = true;
+    void recorder.start(run.generation).finally(() => {
+      microphonePending = false;
+      if (source.alive()) onMicrophoneSettled();
+    });
   }, listener);
   finish.addEventListener('click', () => recorder.finish(), listener);
   check.addEventListener('click', () => void refresh(), listener);
@@ -194,7 +204,7 @@ export function mountVoice(panel, source, wake, { voiceToken = () => '',
   source.signal.addEventListener('abort', () => { healthRequest?.abort(); reset(); }, { once: true });
   reset('La orden de voz requiere una confirmación.');
   void refresh();
-  return { reset, watch(now) {
+  return { reset, microphonePending: () => microphonePending, watch(now) {
     const proposal = proposals.proposal;
     if (!proposal) return false;
     if (now >= proposal.expires) { reset('La propuesta caducó.'); return false; }

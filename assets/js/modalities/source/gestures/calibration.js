@@ -1,3 +1,4 @@
+import { directionalImage } from './directional-pose.js';
 import { CONFIG } from './config.js';
 import { angularDistance, cameraAxisSign, inspectHandGeometry } from './gesture-engine.js';
 
@@ -109,7 +110,7 @@ export class Calibration {
     const pointing = this.step >= 2;
     if (!pointing && !closedPose(info.fingers)) return this.reject('fist', now);
     if (pointing && !pointingPose(info.fingers)) return this.reject('index', now);
-    const direction = info.direction;
+    const direction = pointing ? directionalImage(hand, aspect, this.axisSign, this.config)?.angle ?? null : null;
     if (this.step === 2 && (direction === null || angularDistance(direction, 0) > 34)) {
       return this.reject('direction', now);
     }

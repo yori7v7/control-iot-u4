@@ -182,24 +182,42 @@ test('luces y velocidad alternan, y claxon pulsa una sola vez sin extender un mo
   near(model.position.z, 0.035 * 0.7 + 0.065 * 0.1);
 });
 
-test('la DEMO estimada tiene final, una pausa y protección contra reinicios duplicados', () => {
-  const { motor, model, animate, tick } = setup();
-  assert.equal(motor.dispatch(64).remainingMs, 4000);
-  animate(1600);
-  assert.equal(motor.snapshot().code, 0);
-  const paused = model.position.clone();
-  assert.equal(motor.dispatch(64).remainingMs, 2400);
-  animate(200);
-  assert.ok(model.position.equals(paused));
-  assert.equal(animate(2200).state, 'finalizado');
-  assert.equal(motor.snapshot().code, 0);
-  assert.equal(motor.snapshot().pending, false);
-  const finalPosition = model.position.clone();
-  tick(5000);
-  assert.ok(model.position.equals(finalPosition));
-  motor.dispatch(64);
-  assert.equal(motor.interrupt().state, 'interrumpido');
-  assert.equal(motor.snapshot().pending, false);
+test('DEMO original anima solo el carro en tres ciclos, incluso con fotogramas espaciados', () => {
+  const { motor, model, tick } = setup();
+  const carriage = model.getObjectByName('fork-carriage');
+  const fixed = model.getObjectByName('mast-fixed-rails').position.clone();
+  const rest = carriage.position.y;
+  const pose = model.position.clone();
+  assert.equal(motor.dispatch(64, { durationMs: 300 }).remainingMs, 15000);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    tick(1250);
+    near(carriage.position.y, rest + .005);
+    assert.equal(motor.dispatch(64).remainingMs, 15000 - cycle * 5000 - 1250);
+    tick(1250);
+    near(carriage.position.y, rest + .010);
+    tick(1250);
+    near(carriage.position.y, rest + .005);
+    tick(1250);
+    near(carriage.position.y, rest);
+  }
+  assert.equal(motor.snapshot().state, 'finalizado');
+  assert.ok(model.position.equals(pose));
+  assert.ok(model.getObjectByName('mast-fixed-rails').position.equals(fixed));
+});
+
+test('un ACK tardío entra en su fase y DETENER o CLAXON firmado cancela sin continuar', () => {
+  const { motor, model, tick } = setup();
+  const carriage = model.getObjectByName('fork-carriage');
+  const rest = carriage.position.y;
+  assert.equal(motor.dispatch(64, { confirmed: true, demoAgeMs: 7500 }).remainingMs, 7500);
+  near(carriage.position.y, rest + .010);
+  assert.equal(motor.dispatch(0).state, 'detenido');
+  near(carriage.position.y, rest);
+  tick(2500);
+  assert.equal(motor.dispatch(64, { confirmed: true, demoAgeMs: 15001 }).pending, false);
+  motor.dispatch(64, { confirmed: true, demoAgeMs: 2500 });
+  assert.equal(motor.dispatch(128, { confirmed: true }).state, 'interrumpido');
+  near(carriage.position.y, rest);
 });
 
 test('el área y los ángulos se mantienen acotados y centrar sólo resetea la pose', () => {

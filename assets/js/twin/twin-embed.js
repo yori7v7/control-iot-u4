@@ -66,7 +66,8 @@ export function mountTwinEmbed(host) {
 
   function paint(state) {
     const label = state.pending && state.remainingMs > 0
-      ? lastLabel + ' · ' + displayTime.format(Math.ceil(state.remainingMs / 100) / 10) + ' s'
+      ? (state.state === 'demostracion' ? 'DEMO original estimada' : lastLabel) +
+        ' · ' + displayTime.format(Math.ceil(state.remainingMs / 100) / 10) + ' s'
       : state.state === 'vencido' ? 'Orden vencida' : lastLabel;
     const message = origin + ' · ' + label;
     if (status.textContent !== message) status.textContent = message;
@@ -145,8 +146,7 @@ export function mountTwinEmbed(host) {
   }
   host.addEventListener('gemelo:detener', stopAndClear);
   host.querySelector('[data-twin-reset]').addEventListener('click', () => {
-    renderer.setView('orbit');
-    if (motion.resetPose()) renderer.invalidate();
+    renderer.resetView();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && origin === 'Simulación') stopAndClear();

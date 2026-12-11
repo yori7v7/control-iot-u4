@@ -106,3 +106,27 @@ test('el canal de órdenes acepta el índice derecho y los auxiliares izquierdos
     assert.deepEqual(commandsFor([left, { ...hand('Right', INDEX), score: .4 }]), []);
   }
 });
+
+test('las ocho direcciones toleran variación angular y usan la referencia horizontal calibrada', () => {
+  const expected = [1, 9, 8, 10, 2, 6, 4, 5];
+  for (const cameraAspect of [9 / 16, 16 / 9]) for (const flip of [false, true]) {
+    const axisSign = flip ? 1 : -1;
+    const calibration = { axisSign, angleOffset: -8, references: { rawRight: (94 * axisSign + 360) % 360 } };
+    const read = (rotate, previous) => analyzeHands({
+      detections: [
+        { side: 'Left', hand: hand('Left', FIST, { aspect: cameraAspect, flip, scale: .12 }) },
+        { side: 'Right', hand: hand('Right', INDEX, { aspect: cameraAspect, flip, rotate, scale: .12 }) },
+      ],
+    }, { aspect: cameraAspect, calibration, previous });
+    for (const [index, code] of expected.entries()) {
+      const correction = [0, 6, 12, 6][index % 4];
+      for (const noise of [-9, 0, 9]) {
+        const result = read(45 * index - 8 + correction + noise);
+        assert.equal(result.code, code, `Dirección ${index} con variación ${noise}`);
+      }
+    }
+    assert.equal(read(247).kind, 'ambiguous');
+    assert.equal(read(247, 6).code, 6);
+    assert.equal(read(247, 2).code, null);
+  }
+});

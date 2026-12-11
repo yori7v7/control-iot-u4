@@ -94,17 +94,43 @@ test('el modo elegido no cambia de registro lógico a control físico ni al rev�
   assert.deepEqual(physical.leases, []);
 });
 
+test('el turno físico sobrevive una consulta previa al armado y un 503 transitorio', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const dispatch = { ...inhibited, estado: 'disponible_con_ack',
+    protocolo_dispositivo: 'iot43-e1', dispositivo_listo: true, revision_comandos: '1' };
+  const f = fixture(t, { dispatch, physicalBuyer: true });
+  await f.open();
+  let respond;
+  f.api.getDispatch = () => new Promise(resolve => { respond = resolve; });
+  t.mock.timers.tick(4000);
+  assert.equal(await f.sync.arm(), true);
+  respond({ ...dispatch, estado: 'sin_dispositivo' });
+  await settle();
+  assert.equal(f.sync.armed(), true);
+  f.api.getDispatch = async () => { throw Object.assign(new Error('Reintentar'), { status: 503 }); };
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.equal(f.sync.armed(), true);
+  assert.equal(f.sync.neutral(), true);
+  assert.deepEqual(f.leases, ['adquirir']);
+  f.api.getDispatch = async () => { throw Object.assign(new Error('Revocado'), { status: 403 }); };
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.equal(f.sync.armed(), false);
+  assert.deepEqual(f.leases, ['adquirir', 'liberar ' + f.permit]);
+});
+
 test('DEMO original lógica usa un pulso registrado y el mismo evento WSS en dos ventanas', async t => {
   const dispatch = { ...inhibited, demo_original_logica: true };
   const control = fixture(t, { dispatch });
   const monitor = fixture(t, { dispatch });
-  await control.open();
-  await monitor.open();
+  await control.open(-10000);
+  await monitor.open(-10000);
   assert.equal(control.sync.arm(), true);
   assert.equal(control.sync.send(64, 10000, 'voice'), true);
   assert.equal(control.sync.send(64), false);
   await settle();
-  const pulse = control.movement(64, -200, { duracion_ms: 300 });
+  const pulse = control.movement(64, -6200, { duracion_ms: 300 });
   assert.deepEqual(control.writes[0].physical, { duracion_ms: 300, modalidad: 'voz' });
   control.respond(0, pulse);
   await settle();
@@ -112,7 +138,7 @@ test('DEMO original lógica usa un pulso registrado y el mismo evento WSS en dos
   for (const tab of [control, monitor]) {
     tab.event(pulse);
     tab.event(pulse);
-    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 200]]);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 6200]]);
     tab.event(tab.movement(0));
     assert.equal(tab.poses.at(-1)[0], 0);
   }
@@ -129,9 +155,9 @@ test('Q6 físico exige catálogo, turno y ACK del pulso antes de animar', async 
   assert.equal(control.sync.send(64, undefined, 'gestures'), true);
   assert.equal(control.sync.send(64), false);
   await settle();
-  const pulse = control.movement(64, -200, { fisico: true, duracion_ms: 300 });
+  const pulse = control.movement(64, -6500, { fisico: true, duracion_ms: 300 });
   const ack = { id_vehiculo: vehicle, tipo_evento: 'ack_dispositivo', id_evento: 'ack-q6',
-    id_movimiento: pulse.id_evento, codigo: 64, duracion_ms: 300, timestamp: date(-100) };
+    id_movimiento: pulse.id_evento, codigo: 64, duracion_ms: 300, timestamp: date(-6300) };
   assert.equal(control.writes[0].physical.permiso_control, control.permit);
   for (const tab of [control, monitor]) {
     tab.event(pulse);
@@ -142,7 +168,7 @@ test('Q6 físico exige catálogo, turno y ACK del pulso antes de animar', async 
     tab.event({ ...ack, tipo_evento: 'despachado', id_evento: 'sent-q6' });
     tab.event(ack);
     tab.event(ack);
-    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 100]]);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 6300]]);
   }
   control.respond(0, pulse);
   await settle();
