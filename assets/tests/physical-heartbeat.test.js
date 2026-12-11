@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { maintainLease } from '../js/services/physical-heartbeat.js';
+import { leaseDeadline, maintainLease, renewWithFallback } from '../js/services/physical-heartbeat.js';
+
+test('la vigencia descuenta toda la latencia de red y conserva el tiempo procesado por el servidor', () => {
+  assert.equal(leaseDeadline({ vigencia_ms: 1900, procesamiento_ms: 1600 }, 0, 1700), 3500);
+  assert.equal(leaseDeadline({ vigencia_ms: 400, procesamiento_ms: 1600 }, 0, 2900), 2000);
+});
+
+test('si se pierde la prueba WSS consulta el mismo turno por HTTP dentro del margen disponible', async () => {
+  const calls = [];
+  const backup = {
+    async maintainPhysicalControl(permit, { timeoutMs }) {
+      calls.push({ permit, timeoutMs });
+      return { permiso_control: permit };
+    },
+  };
+  const networkError = { kind: 'timeout' };
+  const api = renewWithFallback(backup, async () => { throw networkError; });
+  const options = { timeoutMs: 1500, signal: new AbortController().signal };
+  assert.deepEqual(await api.maintainPhysicalControl('vigente', options), { permiso_control: 'vigente' });
+  assert.equal(calls[0].permit, 'vigente');
+  assert.ok(calls[0].timeoutMs <= options.timeoutMs);
+  await assert.rejects(renewWithFallback(backup, async () => {
+    throw Object.assign(new Error(), { status: 409 });
+  }).maintainPhysicalControl('revocado', options));
+  assert.equal(calls.length, 1);
+});
 
 test('una renovación de 1600 ms conserva el permiso confirmado por el servidor', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });

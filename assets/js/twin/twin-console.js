@@ -4,7 +4,7 @@ import { ConnectionIndicators } from '../ui/ConnectionIndicators.js';
 import { ApiClient } from '../services/ApiClient.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WebSocketClient } from '../services/WebSocketClient.js';
-import { startBrowserHeartbeat } from '../services/physical-heartbeat.js?v=2';
+import { startBrowserHeartbeat } from '../services/physical-heartbeat.js?v=3';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { mountGestures } from '../modalities/gestures.js';
 import { mountSensors } from '../modalities/sensors.js';
@@ -335,9 +335,9 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
       vehicleId: session.vehicleId, api, sessionValid: session.sessionValid,
       physicalBuyer: session.vehicleId === 1 && session.role === 'usuario',
       controlMode: operation.value,
-      heartbeat: (permit, since, lost, { ownerAlive }) => startBrowserHeartbeat(
+      heartbeat: (permit, since, lost, options) => startBrowserHeartbeat(
         { baseUrl: session.baseUrl, vehicleId: session.vehicleId, session: session.token }, api,
-        permit, since, lost, ownerAlive,
+        permit, since, lost, options,
       ),
       voiceHealth: remoteVoiceHealth,
       localClock: socketUrl.protocol === 'ws:',

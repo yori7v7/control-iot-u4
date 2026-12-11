@@ -69,6 +69,7 @@ export class WebSocketClient {
   #connection = null;
   #state = 'disconnected';
   #recentIds = new Set();
+  #turnSequence = 0;
 
   constructor({
     url = CONFIG.wsUrl, vehicleId = CONFIG.vehicleId, WebSocketImpl = globalThis.WebSocket,
@@ -96,6 +97,29 @@ export class WebSocketClient {
 
   get state() {
     return this.#state;
+  }
+
+  controlTurn(permit, { timeoutMs = 4200 } = {}) {
+    const connection = this.#connection;
+    const fail = () => Object.assign(new Error('El canal de turno no está disponible.'), { kind: 'network' });
+    if (!connection?.turns || connection.socket.readyState !== 1) return Promise.reject(fail());
+    const intento = ++this.#turnSequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        connection.pendingTurns.delete(intento);
+        reject(Object.assign(new Error('El servidor aún no confirmó el turno.'), { kind: 'timeout' }));
+      }, timeoutMs);
+      connection.pendingTurns.set(intento, { resolve, reject, timer, permit });
+      try {
+        connection.socket.send(JSON.stringify({
+          tipo: permit ? 'turno_renovar' : 'turno_adquirir', intento, permiso_control: permit,
+        }));
+      } catch {
+        clearTimeout(timer);
+        connection.pendingTurns.delete(intento);
+        reject(fail());
+      }
+    });
   }
 
   start() {
@@ -139,6 +163,7 @@ export class WebSocketClient {
     const options = { signal: listeners.signal };
     const connection = {
       socket, listeners, openedAt: null,
+      turns: false, pendingTurns: new Map(),
       timer: setTimeout(() => this.#lost(connection), this.#handshakeTimeoutMs),
     };
     this.#connection = connection;
@@ -165,8 +190,13 @@ export class WebSocketClient {
 
   #release() {
     if (!this.#connection) return;
-    const { socket, listeners, timer } = this.#connection;
+    const { socket, listeners, timer, pendingTurns } = this.#connection;
     this.#connection = null;
+    for (const pending of pendingTurns.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(Object.assign(new Error('WSS desconectado.'), { kind: 'network' }));
+    }
+    pendingTurns.clear();
     clearTimeout(timer);
     listeners.abort();
     if (socket.readyState < 2) socket.close();
@@ -191,11 +221,30 @@ export class WebSocketClient {
     } catch {
       // A malformed frame does not affect socket availability.
     }
+    if (event?.tipo_evento === 'turno_fisico' && event.id_vehiculo === this.#vehicleId && this.#connection?.turns) {
+      const pending = this.#connection.pendingTurns.get(event.intento);
+      if (!pending) return;
+      this.#connection.pendingTurns.delete(event.intento);
+      clearTimeout(pending.timer);
+      if (event.resultado === 'ok' && /^[A-Za-z0-9_-]{43}$/.test(event.permiso_control) &&
+          (!pending.permit || pending.permit === event.permiso_control) &&
+          Number.isInteger(event.vigencia_ms) && event.vigencia_ms > 0 && event.vigencia_ms <= 3500) {
+        pending.resolve({ permiso_control: event.permiso_control, vigencia_ms: event.vigencia_ms,
+          procesamiento_ms: event.procesamiento_ms });
+      } else {
+        pending.reject(Object.assign(new Error('El servidor no confirmó el turno.'),
+          { status: event.resultado === 'temporal' ? 503 : 409 }));
+      }
+      return;
+    }
     if (!isEvent(event, this.#vehicleId)) {
       this.#onInvalid('Se ignoró un evento WSS con formato inválido.');
       return;
     }
-    if (this.#expectedProtocol && event.tipo_evento === 'estado_actual') clearTimeout(this.#connection?.timer);
+    if (this.#expectedProtocol && event.tipo_evento === 'estado_actual') {
+      clearTimeout(this.#connection?.timer);
+      if (this.#connection) this.#connection.turns = event.turno_fisico_wss === true;
+    }
     if (event.id_evento !== undefined) {
       if (this.#recentIds.has(event.id_evento)) return;
       this.#recentIds.add(event.id_evento);

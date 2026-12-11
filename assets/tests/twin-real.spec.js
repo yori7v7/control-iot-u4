@@ -122,7 +122,8 @@ test('beta opera en REAL lógico, muestra registros y conserva el canvas al pasa
   await expect(forward).toBeEnabled();
 });
 
-test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo ACK físico', async ({ page, browser }) => {
+for (const socketTurns of [false, true]) {
+test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTurns ? 'WSS' : 'HTTP 4.3'}`, async ({ page, browser }) => {
   await page.setViewportSize({ width: 393, height: 780 });
   const monitor = await browser.newPage();
   const unit = '/plataforma/vehiculos/1';
@@ -131,6 +132,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
   const posts = [];
   const registered = [];
   const renewedAt = [];
+  let droppedRenewal = false;
+  let fallbackRenewals = 0;
   let slowRenewals = false;
   let slowRenewalsCompleted = 0;
   const commandCatalog = [...catalog,
@@ -145,7 +148,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       id_movimiento: record.id_evento, id_vehiculo: 1, codigo: record.codigo,
       duracion_ms: posts[index].duracion_ms, timestamp: timestamp() });
   };
-  const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null, timestamp: null, estado: null };
+  const initial = { tipo_evento: 'estado_actual', id_vehiculo: 1, comando: null, codigo: null,
+    timestamp: null, estado: null, turno_fisico_wss: socketTurns };
   async function open(tab, observing) {
     await tab.context().route(base + '/**', async route => {
       const pathname = new URL(route.request().url()).pathname;
@@ -156,7 +160,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
         '/voice/health': { status: 'ok', providers: { groq: { configurado: true, conectividad: 'respuesta_observada' } } },
         '/plataforma/catalogo': { modelos: [], unidades: [] },
         '/plataforma/sesion': { rol: 'usuario', token: observing ? 'observador-fixture' : 'control-fixture',
-          nombre: 'Comprador', vence: new Date(Date.now() + 60000).toISOString() },
+          nombre: 'Comprador', vence: new Date(Date.now() + 120000).toISOString() },
         '/plataforma/vehiculos': [{ id_vehiculo: 1, nombre: 'RC-IOT-001' }],
         [unit + '/despacho']: { ...dispatch, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1',
           dispositivo_listo: true, demo_original: true },
@@ -173,7 +177,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
         if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
         if (route.request().postDataJSON().permiso_control) {
           renewedAt.push(Date.now());
-          if (slowRenewals) {
+          if (socketTurns) fallbackRenewals++;
+          if (slowRenewals && !socketTurns) {
             await new Promise(resolve => setTimeout(resolve, 1600));
             slowRenewalsCompleted++;
           }
@@ -198,6 +203,25 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await tab.routeWebSocket('ws://127.0.0.1:8043/plataforma/ws/vehiculos/1', socket => {
       sockets.push(socket);
       socket.send(JSON.stringify(initial));
+      socket.onMessage(async raw => {
+        expect(observing).toBe(false);
+        expect(socketTurns).toBe(true);
+        const message = JSON.parse(raw);
+        const acquiring = message.tipo === 'turno_adquirir';
+        if (!acquiring) {
+          expect(message.permiso_control).toBe(permit);
+          renewedAt.push(Date.now());
+        }
+        const elapsed = acquiring ? 350 : renewedAt.length % 2 ? 75 : 390;
+        const response = { tipo_evento: 'turno_fisico', id_vehiculo: 1, intento: message.intento,
+          resultado: 'ok', permiso_control: permit, vigencia_ms: acquiring ? 3150 : 3500,
+          procesamiento_ms: elapsed };
+        const lapse = !acquiring && slowRenewals && !droppedRenewal;
+        if (lapse) droppedRenewal = true;
+        await new Promise(resolve => setTimeout(resolve, lapse ? 1300 : elapsed));
+        if (slowRenewals) slowRenewalsCompleted++;
+        socket.send(JSON.stringify(response));
+      });
     });
     await tab.goto('/control-iot-u4/#cuenta');
     await tab.getByLabel('Correo', { exact: true }).fill('comprador@example.test');
@@ -208,7 +232,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     if (observing) await tab.getByRole('link', { name: 'Monitoreo', exact: true }).first().click();
   }
   try {
-    test.setTimeout(65000);
+    test.setTimeout(90000);
     await open(monitor, true);
     await open(page, false);
     await expect(page.getByRole('button', { name: 'Iniciar registro' })).toBeDisabled();
@@ -259,7 +283,8 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       while (Date.now() - start < 1350) { /* synchronous inference stall */ }
       return [start, Date.now()];
     });
-    await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
+    if (socketTurns) await expect.poll(() => fallbackRenewals).toBeGreaterThan(0);
+    else await expect.poll(() => renewedAt.some(time => time >= from && time < to)).toBe(true);
     await feed([left, right]);
     await expect(gestureStatus).toContainText('DETENER');
     await feed([left, up]);
@@ -302,6 +327,7 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     releaseHealth();
     await expect(page.locator('[data-record]')).toBeEnabled();
     await expect.poll(() => slowRenewalsCompleted).toBeGreaterThanOrEqual(2);
+    if (socketTurns) expect(droppedRenewal).toBe(true);
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await page.evaluate(() => {
       const media = navigator.mediaDevices;
@@ -368,9 +394,22 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
       const remaining = await view.locator('[data-twin-time]').innerText();
       expect(parseFloat(remaining.replace(',', '.'))).toBeGreaterThan(10);
     }
+    if (socketTurns) {
+      const renewedBeforeOriginal = renewedAt.length;
+      for (const view of [page, monitor]) {
+        await expect(view.locator('[data-twin-state]')).toHaveText('DEMO finalizada', { timeout: 18000 });
+      }
+      expect(renewedAt.length - renewedBeforeOriginal).toBeGreaterThan(10);
+      await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
+      expect(posts).toHaveLength(7);
+      await original.click();
+      await expect.poll(() => posts.length).toBe(8);
+      sign(7);
+    }
     await stop.click();
-    await expect.poll(() => posts.length).toBe(8);
-    sign(7);
+    const stopCount = socketTurns ? 9 : 8;
+    await expect.poll(() => posts.length).toBe(stopCount);
+    sign(stopCount - 1);
     await expect(page.locator('[data-twin-state]')).toHaveText('Detenido');
     await expect(monitor.locator('[data-twin-state]')).toHaveText('Detenido');
     sockets.at(-1).close();
@@ -379,3 +418,4 @@ test('comprador en unidad 1 y MONITOREO en otra ventana correlacionan el mismo A
     await monitor.close();
   }
 });
+}

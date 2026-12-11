@@ -1,6 +1,6 @@
 import { movementMatches } from '../controllers/CommandService.js';
 import { Command } from '../models/Command.js';
-import { maintainLease } from '../services/physical-heartbeat.js';
+import { leaseClock, leaseDeadline, maintainLease, renewWithFallback } from '../services/physical-heartbeat.js?v=3';
 import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits,
   TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS } from './twin-motion.js';
 import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';
@@ -42,7 +42,9 @@ function catalogFor(rows, vehicleId, originalAllowed) {
 export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange, onPose,
   onStop, physicalBuyer = false, controlMode = physicalBuyer ? 'physical' : 'logical',
   localClock = false, now = Date.now, elapsed = () => performance.now(),
-  heartbeat = (...args) => maintainLease(api, ...args), voiceHealth = options => api.getVoiceHealth(options) }) {
+  heartbeat = (permit, since, lost, settings) =>
+    maintainLease(renewWithFallback(api, settings.renew), permit, since, lost, settings),
+  voiceHealth = options => api.getVoiceHealth(options) }) {
   const scope = new AbortController();
   const options = { signal: scope.signal };
   const state = { ws: 'connecting', ready: false, armed: false, dispatch: null,
@@ -58,6 +60,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let stopPending = false;
   let priorityStop;
   let lease;
+  let leaseUntil = 0;
+  let turnWss = false;
   let closeHeartbeat;
   let armAttempt = 0;
   let claiming = false;
@@ -112,7 +116,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   function canArm() {
     return state.ready && state.ws === 'connected' && state.dispatch &&
       (controlMode === 'physical' ? physicalBuyer && physicalReady(state.dispatch) : inhibited(state.dispatch)) &&
-      catalog.has(0) && sessionValid() && !stopPending && !claiming && !scope.signal.aborted;
+      catalog.has(0) && sessionValid() && (!lease || leaseClock() < leaseUntil) &&
+      !stopPending && !claiming && !scope.signal.aborted;
   }
 
   function originalPending() {
@@ -131,22 +136,32 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     const attempt = ++armAttempt;
     claiming = true;
     publish('Solicitando turno físico al servidor.');
+    const started = leaseClock();
     try {
-      const granted = (await api.maintainPhysicalControl()).permiso_control;
-      const grantedSince = Date.now();
+      const proof = await (turnWss ? socket.controlTurn(null) : api.maintainPhysicalControl());
+      const granted = proof.permiso_control;
+      const grantedSince = Number.isInteger(proof.vigencia_ms) ? started : leaseClock();
+      const until = leaseDeadline(proof, grantedSince);
       if (attempt !== armAttempt || scope.signal.aborted || !sessionValid() ||
-          state.ws !== 'connected' || !physicalReady(state.dispatch)) {
+          state.ws !== 'connected' || !physicalReady(state.dispatch) || until <= leaseClock()) {
         void api.releasePhysicalControl(granted).catch(() => {});
         return false;
       }
       lease = granted;
+      leaseUntil = until;
       closeHeartbeat = heartbeat(granted, grantedSince, reason => {
         if (lease === granted) stop({ disarm: true, reason: reason + ' Control desarmado.' });
-      }, { ownerAlive: () => lease === granted && state.ws === 'connected' && sessionValid() });
+      }, {
+        ownerAlive: () => lease === granted && state.ws === 'connected' && sessionValid(),
+        renew: turnWss ? (permit, limits) => socket.controlTurn(permit, limits) : undefined,
+        initialUntil: until, clock: leaseClock,
+        onProof: expires => { if (lease === granted) leaseUntil = expires; },
+      });
       state.armed = true;
       publish('Control físico habilitado. Las órdenes se envían al dispositivo.');
       return true;
     } catch {
+      if (attempt !== armAttempt) return false;
       if (lease) releaseLease();
       publish('El turno físico no está disponible.');
       return false;
@@ -162,6 +177,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     closeHeartbeat = undefined;
     const previous = lease;
     lease = undefined;
+    leaseUntil = 0;
     if (previous) void api.releasePhysicalControl(previous).catch(() => {});
   }
 
@@ -316,6 +332,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   function socketState(value) {
     if (scope.signal.aborted || value === state.ws) return;
     state.ws = value;
+    if (value !== 'connected') turnWss = false;
     if (state.ready || snapshot) {
       connection += 1;
       snapshot = state.ready = false;
@@ -372,6 +389,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     if (event.tipo_evento === 'estado_actual') {
       if (snapshot) return;
       snapshot = true;
+      turnWss = event.turno_fisico_wss === true;
       const date = eventTime(event.timestamp, localClock);
       if (Number.isFinite(date) && date <= now() + FRESH_MS) watermark = Math.max(watermark, date);
       state.stored = event.estado;
@@ -460,7 +478,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       const dispatch = ticket.physicalStop || lease ? state.dispatch : await api.getDispatch(options);
       if (scope.signal.aborted) return;
       if (!ticket.physicalStop) setDispatch(dispatch);
-      const permit = ticket.physicalStop || (physicalReady(dispatch) && lease);
+      const permit = ticket.physicalStop || (physicalReady(dispatch) && lease && leaseClock() < leaseUntil && lease);
       if ((!permit && !inhibited(dispatch)) || !sessionValid() ||
           (!ticket.stop && (!state.armed || (ticket !== latestRequest)))) {
         if (ticket.stop) publish('STOP visual. Registro de DETENER sin confirmar.');

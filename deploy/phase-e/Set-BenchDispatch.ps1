@@ -18,9 +18,9 @@ $taskName = 'VehiculoIoT-FastAPI-43'
 $expectedE = @{
     'app/platform43/auth.py' = '072e907d06152791315d1f2ffad7c599501b0e916dd5f0ccdb3476353f5b803d'
     'app/platform43/demos.py' = '6055476d380acf51587ed720c621bf451a4b972f34c2e75ee7131e63f5797f93'
-    'app/platform43/operations.py' = '4a59b59ab4cbcf81943a8e31890ef89ac3037784c760fd9fda2f5aedd77c2cae'
-    'app/platform43/sockets.py' = '9fbb5cc0240f670f68169b1aacee37a3e3fc6acd773d672901226887987f40a1'
-    'app/platform43/physical_e.py' = 'f9796f2fc549a801f2a4bf062955e7854a8024c1066e0481d60d136b83fb09d6'
+    'app/platform43/operations.py' = '4128a2cbf0db52e8b55cd03f872f024a7f7054c45707b0936d0633e551c65add'
+    'app/platform43/sockets.py' = '5ff0bd7a14ac659f5e0eabbd63d433a7961e0103452b4a7f4ef57fc46ba0b942'
+    'app/platform43/physical_e.py' = '74d0c6cb662659dbb0a9e306e11ab1c7969c179e0673b7fdac3511c87d36f06d'
 }
 
 function Confirm-Task {

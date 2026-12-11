@@ -1,14 +1,28 @@
 export const OWNER_PULSE_MS = 300;
 export const OWNER_WINDOW_MS = 1800;
-const LEASE_MS = 3500; // The installed server remains the authority.
+export const LEASE_MS = 3500; // The installed server remains the authority.
 const INTERVAL_MS = 650;
 const RETRY_MS = 140;
 const REQUEST_MS = 2400;
+export const leaseClock = () => performance.timeOrigin + performance.now();
 
-export function maintainLease(api, permit, grantedSince, onLost, { ownerAlive = () => true } = {}) {
+export function leaseDeadline(proof, started, received = leaseClock()) {
+  if (!Number.isInteger(proof.vigencia_ms)) return started + LEASE_MS;
+  const processing = Number.isInteger(proof.procesamiento_ms)
+    ? Math.max(0, Math.min(received - started, proof.procesamiento_ms)) : 0;
+  return started + processing + Math.max(0, Math.min(LEASE_MS, proof.vigencia_ms));
+}
+
+export function maintainLease(api, permit, grantedSince, onLost, {
+  ownerAlive = () => true, clock = Date.now, initialUntil = grantedSince + LEASE_MS, onProof = () => {},
+} = {}) {
   const scope = new AbortController();
-  let expires = grantedSince + LEASE_MS;
-  let timer = setTimeout(renew, Math.max(0, grantedSince + INTERVAL_MS - Date.now()));
+  let expires = initialUntil;
+  let timer = setTimeout(renew, delay(grantedSince));
+
+  function delay(started) {
+    return Math.max(0, Math.min(started + INTERVAL_MS, expires - RETRY_MS) - clock());
+  }
 
   function close() {
     clearTimeout(timer);
@@ -22,7 +36,7 @@ export function maintainLease(api, permit, grantedSince, onLost, { ownerAlive = 
 
   async function renew() {
     if (!ownerAlive()) { fail('La página dejó de responder.'); return; }
-    const started = Date.now();
+    const started = clock();
     const budget = expires - started;
     if (budget <= 0) { fail('Venció el turno físico.'); return; }
     try {
@@ -35,12 +49,14 @@ export function maintainLease(api, permit, grantedSince, onLost, { ownerAlive = 
         return;
       }
       // A reply confirms that the server renewed this exact permit before it expired.
-      expires = started + LEASE_MS;
-      timer = setTimeout(renew, Math.max(0, started + INTERVAL_MS - Date.now()));
+      expires = leaseDeadline(result, started, clock());
+      if (expires <= clock()) { fail('Venció el turno físico.'); return; }
+      onProof(expires);
+      timer = setTimeout(renew, delay(started));
     } catch (error) {
       if (scope.signal.aborted) return;
       const transient = ['timeout', 'network'].includes(error.kind) || [502, 503, 504].includes(error.status);
-      if (transient && ownerAlive() && Date.now() + RETRY_MS < expires) {
+      if (transient && ownerAlive() && clock() + RETRY_MS < expires) {
         timer = setTimeout(renew, RETRY_MS);
       } else {
         fail(error.status === 409 ? 'El servidor revocó el turno físico.'
@@ -52,12 +68,30 @@ export function maintainLease(api, permit, grantedSince, onLost, { ownerAlive = 
   return close;
 }
 
-export function startBrowserHeartbeat(configuration, api, permit, grantedSince, onLost, ownerAlive) {
+export function renewWithFallback(api, renew) {
+  if (!renew) return api;
+  return { async maintainPhysicalControl(token, options) {
+    const started = leaseClock();
+    try { return await renew(token, { timeoutMs: Math.min(900, options.timeoutMs) }); }
+    catch (error) {
+      if (![undefined, 502, 503, 504].includes(error.status)) throw error;
+      const remaining = options.timeoutMs - (leaseClock() - started);
+      if (remaining <= 0 || options.signal.aborted) throw error;
+      return api.maintainPhysicalControl(token, { ...options, timeoutMs: remaining });
+    }
+  } };
+}
+
+export function startBrowserHeartbeat(configuration, api, permit, grantedSince, onLost, {
+  ownerAlive, renew, initialUntil, onProof,
+}) {
+  const settings = { ownerAlive, initialUntil, onProof, clock: leaseClock };
+  const pageApi = renewWithFallback(api, renew);
   let worker;
   try {
-    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=2', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=3', import.meta.url), { type: 'module' });
   } catch {
-    return maintainLease(api, permit, grantedSince, onLost, { ownerAlive });
+    return maintainLease(pageApi, permit, grantedSince, onLost, settings);
   }
   let closeRenewal;
   let closed = false;
@@ -84,7 +118,7 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
   function usePage() {
     if (closed || closeRenewal) return;
     stopWorker();
-    closeRenewal = maintainLease(api, permit, grantedSince, fail, { ownerAlive });
+    closeRenewal = maintainLease(pageApi, permit, grantedSince, fail, settings);
   }
 
   const boot = setTimeout(usePage, OWNER_PULSE_MS * 2);
@@ -103,7 +137,14 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
       clearTimeout(boot);
     }
     else if (data.type === 'lost') fail(data.reason);
+    else if (data.type === 'proof') onProof(data.until);
+    else if (data.type === 'renew' && renew && ownerAlive()) {
+      void renew(permit, { timeoutMs: data.timeoutMs }).then(
+        proof => { if (!closed) worker.postMessage({ type: 'result', id: data.id, proof }); },
+        error => { if (!closed) worker.postMessage({ type: 'result', id: data.id, status: error.status }); },
+      );
+    }
   });
-  worker.postMessage({ type: 'start', configuration, permit, grantedSince });
+  worker.postMessage({ type: 'start', configuration, permit, grantedSince, initialUntil, useSocket: Boolean(renew) });
   return close;
 }
