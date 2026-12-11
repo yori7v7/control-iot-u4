@@ -61,6 +61,32 @@ test('CONTROL y MONITOREO comparten el canvas y mantienen el DEMO manual aislado
   expect(traffic).toEqual([]);
 });
 
+test('los visores independientes abren CONTROL con su modalidad y sin armar el turno', async ({ page }) => {
+  const practices = [
+    ['practica-5-1-cv-iot', 'gestures'],
+    ['practica-5-2-sensores-iot', 'sensors'],
+    ['practica-5-3-ia-iot', 'voice'],
+  ];
+  for (const [practice, mode] of practices) {
+    await page.route(`**/${practice}/`, route => route.fulfill({
+      contentType: 'text/html',
+      body: `<script type="importmap">{"imports":{"three":"${path}vendor/three/three.module.js","three/addons/":"${path}vendor/three/addons/"}}</script>
+        <script type="module" src="${path}assets/js/twin/twin-embed.js"></script>
+        <section data-shared-twin><header><h2>Gemelo</h2></header><div data-twin-canvas></div><p data-twin-state></p>
+        <button data-twin-reset type="button">Centrar</button></section>`,
+    }));
+    await page.goto(`/${practice}/`);
+    await page.getByRole('button', { name: 'Abrir control físico' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Control físico supervisado' });
+    const control = dialog.frameLocator('iframe');
+    await expect(control.getByLabel('Modalidad', { exact: true })).toHaveValue(mode);
+    await expect(control.getByLabel('Modo del gemelo')).toHaveValue('physical');
+    await expect(control.getByRole('button', { name: 'Habilitar control físico' })).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Cerrar control físico' }).click();
+    await expect(dialog).toBeHidden();
+  }
+});
+
 test('joystick vence con la tecla mantenida y el claxon manual emite un solo pulso audiovisual', async ({ page }) => {
   await observeHorn(page);
   await open(page);

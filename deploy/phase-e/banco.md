@@ -6,7 +6,7 @@ La prueba se realiza con un operador frente al equipo, área despejada y acceso 
 
 El operador observó aproximadamente 15 segundos de secuencia autónoma y pudo interrumpirla con CLAXON desde el mando original. Falta evidencia física de la parada por DETENER IoT o pérdida de enlace.
 
-El firmware de producción recibe Q6 mediante el canal firmado y aplica un único pulso nominal de 300 ms. DETENER y el watchdog solicitan la cancelación mediante CLAXON con una transición por cero. El permiso específico de despacho queda sin provisionar hasta contar con evidencia de la parada física. La simulación, el registro lógico con despacho inhibido y los visores utilizan el mismo código 64. Las DEMOS programadas conservan su contrato.
+El firmware de producción recibe Q6 mediante el canal firmado y aplica un único pulso nominal de 300 ms. DETENER y el watchdog solicitan la cancelación mediante CLAXON con una transición por cero. Para operar con supervisión, el administrador de EC2 usa `Set-BenchDispatch.ps1 -Operation EnableOriginal -Approval 'PRUEBA-Q6-UNIDAD-1' -OperatorOnSite` con el despacho general habilitado. El permiso vence en diez minutos y se puede revocar con `-Operation DisableOriginal`. La simulación, el registro lógico con despacho inhibido y los visores utilizan el mismo código 64. Las DEMOS programadas conservan su contrato.
 
 ## Actualización de duración
 

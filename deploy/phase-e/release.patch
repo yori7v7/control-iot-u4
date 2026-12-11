@@ -246,10 +246,10 @@ index 05e1f0c..766d87c 100644
  @router.post("/vehiculos/{vehicle}/demos/{demo}/cancelar", response_model=DemoExecutionResponse)
 diff --git a/app/platform43/physical_e.py b/app/platform43/physical_e.py
 new file mode 100644
-index 0000000..da3e89c
+index 0000000..0d576ab
 --- /dev/null
 +++ b/app/platform43/physical_e.py
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,238 @@
 +"""Bounded control for the installed forklift. The existing WSS dispatcher owns it."""
 +import asyncio
 +import time
@@ -312,6 +312,7 @@ index 0000000..da3e89c
 +        self.lock = asyncio.Lock()
 +        self.original = original
 +        self.original_until = 0.0
++        self.original_stopping = False
 +
 +    def original_active(self):
 +        return time.monotonic() < self.original_until
@@ -333,6 +334,9 @@ index 0000000..da3e89c
 +            self.pending[frame.seq] = frame
 +            if code == 64:
 +                self.original_until = frame.sent + Q6_GUARD_S
++                self.original_stopping = False
++            elif self.original_active() and (kind in ("s", "n", "p") or (kind == "m" and code in (0, 128))):
++                self.original_stopping = True
 +            await asyncio.wait_for(self.socket.send_json({"p": text, "mac": signature(self.key, text)}), .6)
 +            return frame
 +
@@ -448,7 +452,7 @@ index 0000000..da3e89c
 +        except (OSError, RuntimeError, TimeoutError):
 +            pass
 +
-+    async def maintain(self, peer, enabled):
++    async def maintain(self, peer, enabled, original_allowed=lambda: False):
 +        await peer.send("n")
 +        async def receive():
 +            while True:
@@ -471,6 +475,8 @@ index 0000000..da3e89c
 +                    if self.lease and not self.valid_lease():
 +                        await self.revoke()
 +                    if peer.ready:
++                        if peer.original_active() and not peer.original_stopping and not original_allowed():
++                            await self.emit("m", 0, 0, uuid4().hex)
 +                        await peer.send("k" if enabled() and self.valid_lease() else "p")
 +        receiving = asyncio.create_task(receive())
 +        pulsing = asyncio.create_task(pulse())
@@ -483,20 +489,21 @@ index 0000000..da3e89c
 +                task.cancel()
 +            await asyncio.gather(receiving, pulsing, return_exceptions=True)
 diff --git a/app/platform43/sockets.py b/app/platform43/sockets.py
-index c209987..23e8ad6 100644
+index c209987..d5a1ccd 100644
 --- a/app/platform43/sockets.py
 +++ b/app/platform43/sockets.py
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,10 @@
  """WSS de navegador con ticket de un uso y canal de dispositivo independiente."""
  import asyncio
  import logging
++import time
 +from datetime import UTC, datetime
  from hmac import compare_digest
 +from pathlib import Path
  from secrets import token_urlsafe
  from uuid import uuid4
  
-@@ -14,11 +16,13 @@ from app.websocket.events import InitialStateEvent
+@@ -14,11 +17,14 @@ from app.websocket.events import InitialStateEvent
  from app.websocket.manager import WebSocketManager
  from .models import Id
  from .operations import state
@@ -506,11 +513,12 @@ index c209987..23e8ad6 100644
  logger = logging.getLogger(__name__)
  router = APIRouter(prefix="/plataforma", tags=["4.3 WebSocket"])
  ORIGINAL_PROTOCOL = "q6-q7-v1"
-+ORIGINAL_APPROVAL = Path(r"C:\ProgramData\VehiculoIoT\Cutover43\dispatch.q6.verified")
++ORIGINAL_APPROVAL = Path(r"C:\ProgramData\VehiculoIoT\Cutover43\dispatch.q6.supervised")
++ORIGINAL_WINDOW_S = 600
  
  
  @router.post("/vehiculos/{vehicle}/ticket", status_code=201)
-@@ -96,6 +100,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+@@ -96,6 +102,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
          actor, version = await run_in_threadpool(consume, db, protocol[1], vehicle)
          sub = Subscription(socket, db, vehicle, actor, version)
          await app.websocket_manager.connect(vehicle, sub, lambda: run_in_threadpool(sub.check, initial=True))
@@ -519,7 +527,7 @@ index c209987..23e8ad6 100644
          await maintain(socket, sub.check)
      except asyncio.CancelledError:
          pass
-@@ -110,6 +116,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+@@ -110,6 +118,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
          if sub:
              with CancelScope(shield=True):
                  await app.websocket_manager.disconnect(vehicle, sub, close=False)
@@ -528,13 +536,20 @@ index c209987..23e8ad6 100644
  
  
  def verify_device(db, vehicle, key):
-@@ -130,8 +138,38 @@ class PlatformEvents(WebSocketManager):
+@@ -130,8 +140,45 @@ class PlatformEvents(WebSocketManager):
          self.devices = {}
          self.device_lock = asyncio.Lock()
          self.original_pending = set()
-+        self.original_verified = dispatch and ORIGINAL_APPROVAL.is_file()
 +        self.physical = PhysicalChannel(self.report_physical)
 +        self.controllers = {}
++
++    def original_allowed(self):
++        if not self.dispatch:
++            return False
++        try:
++            return 0 <= time.time() - ORIGINAL_APPROVAL.stat().st_mtime < ORIGINAL_WINDOW_S
++        except OSError:
++            return False
 +
 +    async def controller_lost(self, actor, sub):
 +        slots = self.controllers.get(actor)
@@ -562,12 +577,12 @@ index c209987..23e8ad6 100644
 +            return {"estado": ("inhibido" if not self.dispatch else
 +                               "disponible_con_ack" if ready else "sin_dispositivo"),
 +                    "protocolo_dispositivo": PROTOCOL, "dispositivo_listo": ready,
-+                    "demo_original": bool(self.original_verified and ready and peer and peer.original),
++                    "demo_original": bool(ready and peer and peer.original and self.original_allowed()),
 +                    "demo_original_pendiente": bool(peer and peer.original_active())}
          device = self.devices.get(vehicle)
          return {
              "estado": "inhibido" if not self.dispatch else "sin_dispositivo" if device is None else "disponible_sin_ack",
-@@ -142,6 +180,26 @@ class PlatformEvents(WebSocketManager):
+@@ -142,6 +189,26 @@ class PlatformEvents(WebSocketManager):
      async def to_device(self, vehicle, event, should_send=None):
          if not self.dispatch:
              return "inhibido"
@@ -585,7 +600,7 @@ index c209987..23e8ad6 100644
 +                    if kind == "demo_movimiento":
 +                        demo = self.physical.demo_lease
 +                        return bool(demo and demo[2] == event["id_demo"] and self.physical.owns(*demo[:2]))
-+                    return code == 0 or authorized()
++                    return code == 0 or (authorized() and (code != 64 or self.original_allowed()))
 +                authorized = event.get("_authorized", lambda: False)
 +                millis = min(event["duracion_ms"], 300) if code in AUXILIARY else event["duracion_ms"]
 +                await self.physical.emit("d" if kind == "demo_movimiento" else "m",
@@ -594,7 +609,7 @@ index c209987..23e8ad6 100644
          kind, code = event.get("tipo_evento"), event.get("codigo")
          async with self.device_lock:
              device = self.devices.get(vehicle)
-@@ -173,15 +231,25 @@ class PlatformEvents(WebSocketManager):
+@@ -173,15 +240,25 @@ class PlatformEvents(WebSocketManager):
              return "enviado_sin_ack"
  
      async def stop_device(self, vehicle):
@@ -620,7 +635,7 @@ index c209987..23e8ad6 100644
          async with self.device_lock:
              devices = tuple(self.devices.values())
              self.devices.clear()
-@@ -203,6 +271,26 @@ async def device(socket: WebSocket, vehicle: Id, db: Database):
+@@ -203,6 +280,26 @@ async def device(socket: WebSocket, vehicle: Id, db: Database):
          verify_device(db, vehicle, key)
  
      events = app.websocket_manager
@@ -638,7 +653,7 @@ index c209987..23e8ad6 100644
 +                    return
 +                await socket.accept()
 +                events.physical.peer = peer
-+            await events.physical.maintain(peer, lambda: events.dispatch)
++            await events.physical.maintain(peer, lambda: events.dispatch, events.original_allowed)
 +        except (ValueError, OSError, TimeoutError, HTTPException, DatabaseError, WebSocketDisconnect, RuntimeError):
 +            logger.info("Canal firmado del montacargas cerrado.")
 +        finally:
@@ -1056,11 +1071,12 @@ index 0000000..6badd64
 +};
 diff --git a/tests/test_phase_e.py b/tests/test_phase_e.py
 new file mode 100644
-index 0000000..c307771
+index 0000000..89fbc2e
 --- /dev/null
 +++ b/tests/test_phase_e.py
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,204 @@
 +import asyncio
++import os
 +import time
 +from types import SimpleNamespace
 +
@@ -1069,6 +1085,7 @@ index 0000000..c307771
 +from app.platform43.operations import PhysicalMovementRequest
 +from app.platform43.physical_e import Peer, PhysicalChannel, duration, signature
 +from app.platform43.sockets import PlatformEvents
++from app.platform43 import sockets
 +
 +
 +class Socket:
@@ -1189,6 +1206,62 @@ index 0000000..c307771
 +        peer.accept(ack(peer, stop))
 +        assert 0 < peer.original_until - time.monotonic() <= .4
 +        assert len(socket.sent) == 3
++    asyncio.run(exercise())
++
++
++def test_original_requires_current_supervision(monkeypatch, tmp_path):
++    approval = tmp_path / "dispatch.q6.supervised"
++    monkeypatch.setattr(sockets, "ORIGINAL_APPROVAL", approval)
++    events = PlatformEvents(dispatch=True, device_connections=True)
++    assert not events.original_allowed()
++    approval.touch()
++    assert events.original_allowed()
++    assert not PlatformEvents(dispatch=False, device_connections=True).original_allowed()
++    past = time.time() - sockets.ORIGINAL_WINDOW_S - 1
++    os.utime(approval, (past, past))
++    assert not events.original_allowed()
++
++
++def test_original_loses_supervision_and_sends_signed_stop():
++    async def exercise():
++        class Loopback(Socket):
++            def __init__(self):
++                super().__init__()
++                self.received = asyncio.Queue()
++
++            async def send_json(self, data):
++                await super().send_json(data)
++                kind, nonce, seq, event, code, *_ = data["p"].split("|")
++                assert data["mac"] == signature(peer.key, data["p"])
++                text = f"a|{nonce}|{seq}|{event}|{code}|ok"
++                await self.received.put({"p": text, "mac": signature(peer.key, text)})
++
++            async def receive_json(self):
++                return await self.received.get()
++
++        peer = Peer(Loopback(), b"synthetic-credential", lambda: None, original=True)
++        stopped = asyncio.Event()
++
++        async def report(phase, frame):
++            if phase == "ack_dispositivo" and frame.code == 0:
++                stopped.set()
++
++        channel = PhysicalChannel(report)
++        channel.peer = peer
++        supervised = True
++        maintain = asyncio.create_task(channel.maintain(peer, lambda: True, lambda: supervised))
++        try:
++            async with asyncio.timeout(2):
++                while not channel.ready():
++                    await asyncio.sleep(0)
++                assert await channel.claim(b"buyer", None)
++                await channel.emit("m", 64, 300, "e" * 32)
++                supervised = False
++                await stopped.wait()
++        finally:
++            maintain.cancel()
++            await asyncio.gather(maintain, return_exceptions=True)
++
 +    asyncio.run(exercise())
 +
 +

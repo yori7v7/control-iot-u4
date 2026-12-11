@@ -28,3 +28,20 @@
   background: #30212c;
   color: inherit;
 }
+
+.twin-physical-panel {
+  box-sizing: border-box;
+  width: min(96vw, 78rem);
+  max-width: none;
+  height: 94dvh;
+  max-height: none;
+  overflow: hidden;
+  border: 1px solid #8b6175;
+  border-radius: .7rem;
+  background: #21171e;
+  color: #f8eff4;
+}
+.twin-physical-panel[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: .5rem; }
+.twin-physical-panel::backdrop { background: #170f17d9; }
+.twin-physical-panel > button { justify-self: end; }
+.twin-physical-panel > iframe { width: 100%; height: 100%; border: 0; }

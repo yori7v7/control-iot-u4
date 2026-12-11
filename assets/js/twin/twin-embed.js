@@ -7,8 +7,45 @@ import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from
 
 const TIMED = TWIN_MOTION_LIMITS;
 const displayTime = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
+const standaloneModes = {
+  'practica-5-1-cv-iot': 'gestures',
+  'practica-5-2-sensores-iot': 'sensors',
+  'practica-5-3-ia-iot': 'voice',
+};
+
+function addPhysicalPanel(host) {
+  const mode = standaloneModes[location.pathname.split('/')[1]];
+  if (!mode) return;
+  const url = new URL('/control-iot-u4/', location.origin);
+  url.searchParams.set('modalidad', mode);
+  url.hash = 'control';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.textContent = 'Abrir control físico';
+  open.setAttribute('aria-haspopup', 'dialog');
+  const dialog = document.createElement('dialog');
+  dialog.className = 'twin-physical-panel';
+  dialog.setAttribute('aria-label', 'Control físico supervisado');
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = 'Cerrar control físico';
+  const frame = document.createElement('iframe');
+  frame.title = 'Mandos y gemelo digital del vehículo';
+  frame.allow = 'camera; microphone; accelerometer; gyroscope; fullscreen';
+  open.addEventListener('click', () => {
+    host.dispatchEvent(new Event('gemelo:detener'));
+    if (!frame.hasAttribute('src')) frame.src = url.href;
+    dialog.showModal();
+  });
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => frame.contentWindow?.postMessage('iot-cerrar-control', url.origin));
+  dialog.append(close, frame);
+  host.querySelector('header')?.append(open);
+  host.append(dialog);
+}
 
 export function mountTwinEmbed(host) {
+  addPhysicalPanel(host);
   const canvas = host.querySelector('[data-twin-canvas]');
   const status = host.querySelector('[data-twin-state]');
   const model = createForkliftModel();

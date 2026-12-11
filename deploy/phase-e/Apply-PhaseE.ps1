@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration','UpdateOriginal','RollbackOriginal')]
+    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration','UpdateOriginal','RollbackOriginal','UpdateSupervisedOriginal','RollbackSupervisedOriginal')]
     [string]$Operation = 'Validate',
     [string]$BackupDirectory
 )
@@ -146,11 +146,13 @@ if ($Operation -in @('UpdateDuration', 'RollbackDuration')) {
     return
 }
 
-if ($Operation -in @('UpdateOriginal', 'RollbackOriginal')) {
+if ($Operation -in @('UpdateOriginal', 'RollbackOriginal', 'UpdateSupervisedOriginal', 'RollbackSupervisedOriginal')) {
     $expected = @('app/platform43/operations.py', 'app/platform43/physical_e.py', 'app/platform43/sockets.py')
+    $supervised = $Operation -in @('UpdateSupervisedOriginal', 'RollbackSupervisedOriginal')
+    if ($supervised) { $expected = @('app/platform43/physical_e.py', 'app/platform43/sockets.py') }
     $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'original.json') -Raw | ConvertFrom-Json
     $payload = Join-Path $PSScriptRoot 'payload'
-    $rollback = $Operation -eq 'RollbackOriginal'
+    $rollback = $Operation -in @('RollbackOriginal', 'RollbackSupervisedOriginal')
     if ($rollback) {
         $payload = (Resolve-Path -LiteralPath $BackupDirectory).Path
         if (-not $payload.StartsWith($backupRoot + '\original-', [StringComparison]::OrdinalIgnoreCase)) {
@@ -173,7 +175,8 @@ if ($Operation -in @('UpdateOriginal', 'RollbackOriginal')) {
         & $python -B -c 'import ast, sys; from pathlib import Path; p = Path(sys.argv[1]); ast.parse(p.read_bytes(), str(p))' $source
         if ($LASTEXITCODE -ne 0) { throw "Error de sintaxis en $name." }
     }
-    if (Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.verified')) {
+    if ((Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.verified')) -or
+        (Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.supervised'))) {
         throw 'El permiso fisico de Q6 debe estar ausente durante la instalacion.'
     }
     Read-Health $true
@@ -203,7 +206,7 @@ if ($Operation -in @('UpdateOriginal', 'RollbackOriginal')) {
         Read-Health $true
         throw
     }
-    Write-Output 'Version verificada. Q6 disponible en registro logico con despacho inhibido.'
+    Write-Output 'Version verificada. El despacho sigue inhibido.'
     return
 }
 

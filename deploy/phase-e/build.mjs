@@ -24,6 +24,7 @@ const originalBefore = {
   'app/platform43/physical_e.py': '9f965a078d24b8d18066619226a16e4a56c6d2857b90d969ad996aeb492d577d',
 };
 const final = join(output, 'final-ec2');
+const supervised = join(output, 'supervised-ec2');
 for (const path of app) {
   const previous = path.endsWith('/physical_e.py') ? null : sha(git('show', base + ':' + path));
   const next = await readFile(join(backend, path), 'utf8');
@@ -38,13 +39,20 @@ const original = manifest.files.filter(item => Object.hasOwn(originalBefore, ite
   .map(item => ({ ...item, before: originalBefore[item.path] }));
 await mkdir(final, { recursive: true });
 await writeFile(join(final, 'original.json'), JSON.stringify(original, null, 2) + '\n');
-for (const { path } of original) {
-  const destination = join(final, 'payload', path);
-  await mkdir(dirname(destination), { recursive: true });
-  await cp(join(staged, 'payload', path), destination);
-}
-for (const script of ['Apply-PhaseE.ps1', 'Set-BenchDispatch.ps1']) {
-  await cp(join(here, script), join(final, script));
+const supervisedFiles = original.filter(item => !item.path.endsWith('/operations.py')).map(item => ({
+  ...item, before: sha(git('show', '65af7bc:' + item.path)),
+}));
+await mkdir(supervised, { recursive: true });
+await writeFile(join(supervised, 'original.json'), JSON.stringify(supervisedFiles, null, 2) + '\n');
+for (const [directory, files] of [[final, original], [supervised, supervisedFiles]]) {
+  for (const { path } of files) {
+    const destination = join(directory, 'payload', path);
+    await mkdir(dirname(destination), { recursive: true });
+    await cp(join(staged, 'payload', path), destination);
+  }
+  for (const script of ['Apply-PhaseE.ps1', 'Set-BenchDispatch.ps1']) {
+    await cp(join(here, script), join(directory, script));
+  }
 }
 for (const path of firmware) {
   const destination = join(output, path);

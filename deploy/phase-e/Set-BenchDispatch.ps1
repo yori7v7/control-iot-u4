@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Check', 'Enable', 'Inhibit')]
+    [ValidateSet('Check', 'Enable', 'Inhibit', 'EnableOriginal', 'DisableOriginal')]
     [string]$Operation,
     [string]$Approval,
     [switch]$OperatorOnSite
@@ -12,6 +12,7 @@ Set-StrictMode -Version Latest
 $state = 'C:\ProgramData\VehiculoIoT\Cutover43'
 $release = Join-Path $state 'release'
 $marker = Join-Path $state 'dispatch.enabled'
+$originalMarker = Join-Path $state 'dispatch.q6.supervised'
 $control = Join-Path $release 'deploy\cutover\control.ps1'
 $launch = Join-Path $release 'deploy\cutover\run43.ps1'
 $taskName = 'VehiculoIoT-FastAPI-43'
@@ -19,8 +20,8 @@ $expectedE = @{
     'app/platform43/auth.py' = '072e907d06152791315d1f2ffad7c599501b0e916dd5f0ccdb3476353f5b803d'
     'app/platform43/demos.py' = '6055476d380acf51587ed720c621bf451a4b972f34c2e75ee7131e63f5797f93'
     'app/platform43/operations.py' = '8f267f39b4fd502cd3524617522672af590daa291263010f917eb679b22909d6'
-    'app/platform43/sockets.py' = '7af6121b620d4805ed8473bcf82c7e7c35f66c0981815f5897757ee0c7f8d93e'
-    'app/platform43/physical_e.py' = 'f9796f2fc549a801f2a4bf062955e7854a8024c1066e0481d60d136b83fb09d6'
+    'app/platform43/sockets.py' = '34c771864b6fb79d55a9477663f58abaf0bbac8c6457cfa347487302179636a3'
+    'app/platform43/physical_e.py' = 'b6ba9e29e7c52492e58e89993edde6558125e83fe7751663be24fb98f5152161'
 }
 
 function Confirm-Task {
@@ -98,6 +99,7 @@ function Confirm-Health {
 }
 
 function Inhibit-Bench {
+    if (Test-Path -LiteralPath $originalMarker) { Remove-Item -LiteralPath $originalMarker }
     & $control -Operation Hold -Approve 'INHIBIR-4.3'
     if (Test-Path -LiteralPath $marker) { throw 'El marcador de despacho sigue presente.' }
     Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
@@ -113,6 +115,22 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 $task = Confirm-Task
 if ($Operation -eq 'Inhibit') { Inhibit-Bench; return }
+if ($Operation -eq 'DisableOriginal') {
+    if (Test-Path -LiteralPath $originalMarker) { Remove-Item -LiteralPath $originalMarker }
+    Write-Output 'Autorizacion fisica de Q6 revocada.'
+    return
+}
+if ($Operation -eq 'EnableOriginal') {
+    if ($Approval -cne 'PRUEBA-Q6-UNIDAD-1' -or -not $OperatorOnSite -or $task.State -ne 'Running' -or
+        -not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+        throw 'Q6 requiere despacho supervisado, operador presente y autorizacion expresa.'
+    }
+    Confirm-Release
+    Confirm-Health
+    [IO.File]::WriteAllText($originalMarker, [DateTime]::UtcNow.ToString('o'))
+    Write-Output 'Q6 habilitada durante 10 minutos para el comprador que arme el control de la unidad 1.'
+    return
+}
 if ($task.State -ne 'Running' -or (Test-Path -LiteralPath $marker)) { throw 'Requiere 4.3 activo con despacho inhibido.' }
 if ($Operation -eq 'Enable' -and ($Approval -cne 'PRUEBA-E-UNIDAD-1' -or -not $OperatorOnSite)) {
     throw 'Faltan la autorizacion y el operador presente.'

@@ -284,7 +284,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (scope.signal.aborted || version !== connection) return;
       const next = catalogFor(rows, vehicleId, controlMode === 'physical'
         ? dispatch.demo_original === true : inhibited(dispatch) && dispatch.demo_original_logica === true);
-      if (state.armed && [...catalog.values()].some(command => next.get(command.code)?.id !== command.id)) {
+      if (state.armed && [...catalog.values()].some(command => command.code !== 64 && next.get(command.code)?.id !== command.id)) {
         stop({ disarm: true, reason: 'Cambió el catálogo efectivo. Vuelve a armar al verificarlo.' });
       }
       catalog = next;

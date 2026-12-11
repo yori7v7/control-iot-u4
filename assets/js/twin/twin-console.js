@@ -63,6 +63,11 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   const history = select('.twin-events');
   const program = select('[data-program]');
   const operation = select('#twin-operation');
+  const embedded = window.parent !== window && new URLSearchParams(location.search).get('modalidad');
+  if (Object.hasOwn(controls, embedded)) {
+    input.value = embedded;
+    operation.value = 'physical';
+  }
   const remoteMode = () => operation.value !== 'demo';
   const physicalMode = () => operation.value === 'physical';
   const retainGestures = () => physicalMode() && input.value === 'gestures';
@@ -442,6 +447,14 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
   }
 
   window.addEventListener('pagehide', suspend, options);
+  if (Object.hasOwn(controls, embedded)) {
+    window.addEventListener('message', event => {
+      if (event.source === window.parent && event.origin === location.origin && event.data === 'iot-cerrar-control') {
+        real?.stop({ disarm: true, force: true, reason: 'Control físico cerrado.' });
+        arbiter.release({ remote: false });
+      }
+    }, options);
+  }
   window.addEventListener('offline', () => {
     if (!real) return;
     suspend();
