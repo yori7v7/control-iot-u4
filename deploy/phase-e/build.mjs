@@ -9,7 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const output = resolve(here, '../../.cache/phase-e');
 const backend = resolve(process.argv[2] || join(output, 'backend'));
 const git = (...args) => execFileSync('git', ['-C', backend, ...args], { encoding: 'utf8' });
-if (git('rev-parse', 'HEAD').trim() !== base) throw Error('Revisión de backend inesperada.');
+git('merge-base', '--is-ancestor', base, 'HEAD');
 const staged = join(output, 'ec2');
 const app = ['auth.py', 'demos.py', 'operations.py', 'sockets.py', 'physical_e.py']
   .map(name => 'app/platform43/' + name);

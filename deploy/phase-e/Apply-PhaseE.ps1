@@ -148,7 +148,7 @@ if ($Operation -in @('UpdateDuration', 'RollbackDuration')) {
 
 if ($Operation -in @('UpdateOriginal', 'RollbackOriginal')) {
     $expected = @('app/platform43/operations.py', 'app/platform43/physical_e.py', 'app/platform43/sockets.py')
-    $manifest = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'original.json') -Raw | ConvertFrom-Json)
+    $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'original.json') -Raw | ConvertFrom-Json
     $payload = Join-Path $PSScriptRoot 'payload'
     $rollback = $Operation -eq 'RollbackOriginal'
     if ($rollback) {
