@@ -1,4 +1,4 @@
-import { isTwinDirection, TWIN_COMMANDS } from './twin-motion.js';
+import { isTwinDirection, TWIN_COMMANDS, TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS } from './twin-motion.js';
 
 export const isPhysicalMovement = event => event.fisico === true &&
   ['movimiento', 'demo_movimiento'].includes(event.tipo_evento);
@@ -17,7 +17,7 @@ export function createTwinPhysicalEvents({ apply, confirm = () => {}, now = Date
   }
 
   function accept(event, time, ticket) {
-    if (!Number.isFinite(time) || !Object.hasOwn(TWIN_COMMANDS, event.codigo) || event.codigo === 64) return;
+    if (!Number.isFinite(time) || !Object.hasOwn(TWIN_COMMANDS, event.codigo)) return;
     const movement = isPhysicalMovement(event);
     const id = movement ? event.id_evento : event.id_movimiento;
     if (typeof id !== 'string' || !id) return;
@@ -44,6 +44,8 @@ export function createTwinPhysicalEvents({ apply, confirm = () => {}, now = Date
     if (ack.time < lastTime || (ack.time === lastTime && id <= lastId)) return;
     const duration = ack.event.duracion_ms;
     if (!Number.isInteger(duration) || duration < 0 || duration > 12000) return;
+    if (source.codigo === 64 && (duration !== TWIN_ORIGINAL_PULSE_MS ||
+        now() - ack.time >= TWIN_ORIGINAL_ESTIMATE_MS)) return;
     lastTime = ack.time;
     lastId = id;
     applied.set(id, { code: source.codigo, time: ack.time });
@@ -53,7 +55,7 @@ export function createTwinPhysicalEvents({ apply, confirm = () => {}, now = Date
     apply({
       movement: { ...source, tipo_evento: receipt.registered?.tipo_evento ?? 'movimiento',
         fisico: true, timestamp: ack.event.timestamp, duracion_ms: duration },
-      id, remainingMs,
+      id, remainingMs, demoAgeMs: source.codigo === 64 ? Math.max(0, now() - ack.time) : undefined,
     });
     if (receipt.ticket) confirm(receipt.ticket, ack.time);
   }

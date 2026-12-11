@@ -2,17 +2,11 @@
 
 La prueba se realiza con un operador frente al equipo, área despejada y acceso inmediato al corte de alimentación. El ESP8266 ya tiene el firmware y la credencial de la unidad 1. Q6 permanece bloqueada.
 
-## Cancelación de DEMO_ORIGINAL
+## Estado de DEMO_ORIGINAL
 
-Con el despacho IoT inhibido, inmoviliza el chasis con las ruedas libres y usa los botones del mando original. Observa primero una ejecución completa y mide su duración. Repite la prueba pulsando CLAXON al inicio, a mitad y cerca del final de la secuencia. Registra si las ruedas se detienen, cuánto tardan y si la secuencia reaparece antes de completar su plazo natural. Comprueba también qué hace el vehículo si pierde la señal del mando. Mantén a mano el corte de alimentación del vehículo durante toda la prueba.
+El operador observó aproximadamente 15 segundos de secuencia autónoma y pudo interrumpirla con CLAXON desde el mando original. Falta evidencia física de la parada por DETENER IoT o pérdida de enlace.
 
-La comprobación anterior determina el comportamiento del mando y del vehículo original. Un bloqueo físico de Q6 solo puede levantarse después de demostrar la cancelación en la cadena IoT, incluida la pérdida de sesión o de enlace. La simulación del comando 64 queda disponible en las cuatro aplicaciones.
-
-El operador observó aproximadamente 15 segundos de secuencia autónoma y pudo interrumpirla con CLAXON en las distintas fases que probó. Queda pendiente comprobar la pérdida de señal del mando y la pérdida del enlace del ESP8266.
-
-El [parche de banco Q6](q6-bench.patch) añade una compilación `IOT43_Q6_BENCH` que registra en COM4 un único pulso Q6 nominal de 300 ms mediante el comando local `6`, previo turno vigente y salidas libres. Usa el temporizador de 10 ms existente. DETENER, la pérdida del enlace, el vencimiento del watchdog y un plazo de respaldo de 20 s solicitan un pulso local de CLAXON con una transición por cero. El backend conserva bloqueado Q6. El comando USB de banco carece de registro REST, RDS y ACK de 64.
-
-Con el chasis inmovilizado y las ruedas libres, arma CONTROL y envía `6` una vez en el monitor serie. Comprueba que el botón DETENER de CONTROL interrumpe la secuencia. En otro intento, corta únicamente la conexión Wi-Fi del ESP8266 con la alimentación USB, el transmisor y el vehículo encendidos. Las ruedas deben parar y permanecer quietas al recuperar la conexión. Si cualquiera de las dos maniobras falla, corta la alimentación del montacargas y conserva el bloqueo remoto. Registra por separado el efecto de apagar el mando original mientras el vehículo sigue encendido.
+El firmware de producción recibe Q6 mediante el canal firmado y aplica un único pulso nominal de 300 ms. DETENER y el watchdog solicitan la cancelación mediante CLAXON con una transición por cero. El permiso específico de despacho queda sin provisionar hasta contar con evidencia de la parada física. La simulación, el registro lógico con despacho inhibido y los visores utilizan el mismo código 64. Las DEMOS programadas conservan su contrato.
 
 ## Actualización de duración
 

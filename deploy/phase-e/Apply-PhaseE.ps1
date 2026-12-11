@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration')]
+    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration','UpdateOriginal','RollbackOriginal')]
     [string]$Operation = 'Validate',
     [string]$BackupDirectory
 )
@@ -143,6 +143,67 @@ if ($Operation -in @('UpdateDuration', 'RollbackDuration')) {
         throw
     }
     Write-Output 'Duracion actualizada con despacho inhibido. API, RDS, OpenAPI y voz verificados.'
+    return
+}
+
+if ($Operation -in @('UpdateOriginal', 'RollbackOriginal')) {
+    $expected = @('app/platform43/operations.py', 'app/platform43/physical_e.py', 'app/platform43/sockets.py')
+    $manifest = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'original.json') -Raw | ConvertFrom-Json)
+    $payload = Join-Path $PSScriptRoot 'payload'
+    $rollback = $Operation -eq 'RollbackOriginal'
+    if ($rollback) {
+        $payload = (Resolve-Path -LiteralPath $BackupDirectory).Path
+        if (-not $payload.StartsWith($backupRoot + '\original-', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Selecciona el respaldo de DEMO original informado por el instalador.'
+        }
+    }
+    if ($manifest.Count -ne $expected.Count) { throw 'Manifiesto de DEMO original invalido.' }
+    $python = Join-Path $release '.venv\Scripts\python.exe'
+    foreach ($name in $expected) {
+        $entries = @($manifest | Where-Object path -eq $name)
+        if ($entries.Count -ne 1) { throw "Falta una entrada unica para $name." }
+        $entry = $entries[0]
+        $before = $entry.before
+        $after = $entry.after
+        if ($rollback) { $before, $after = $after, $before }
+        $source = Join-Path $payload $name
+        if ((Get-TextHash (Join-Path $release $name)) -ne $before -or (Get-TextHash $source) -ne $after) {
+            throw "El archivo activo o el paquete difieren para $name."
+        }
+        & $python -B -c 'import ast, sys; from pathlib import Path; p = Path(sys.argv[1]); ast.parse(p.read_bytes(), str(p))' $source
+        if ($LASTEXITCODE -ne 0) { throw "Error de sintaxis en $name." }
+    }
+    if (Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.verified')) {
+        throw 'El permiso fisico de Q6 debe estar ausente durante la instalacion.'
+    }
+    Read-Health $true
+    $saved = Join-Path $backupRoot ('original-' + [guid]::NewGuid().ToString('N'))
+    foreach ($name in $expected) {
+        $copy = Join-Path $saved $name
+        New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $release $name) -Destination $copy
+    }
+    Write-Output "Respaldo: $saved"
+    Stop-Backend
+    try {
+        foreach ($name in $expected) {
+            $source = Join-Path $payload $name
+            $target = Join-Path $release $name
+            Copy-Item -LiteralPath $source -Destination $target -Force
+            if ((Get-TextHash $target) -ne (Get-TextHash $source)) { throw "No se verifico la copia de $name." }
+        }
+        Start-Backend
+        Read-Health $true
+    } catch {
+        Stop-Backend
+        foreach ($name in $expected) {
+            Copy-Item -LiteralPath (Join-Path $saved $name) -Destination (Join-Path $release $name) -Force
+        }
+        Start-Backend
+        Read-Health $true
+        throw
+    }
+    Write-Output 'Version verificada. Q6 disponible en registro logico con despacho inhibido.'
     return
 }
 

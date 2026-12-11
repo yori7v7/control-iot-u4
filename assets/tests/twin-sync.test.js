@@ -94,6 +94,60 @@ test('el modo elegido no cambia de registro lógico a control físico ni al rev�
   assert.deepEqual(physical.leases, []);
 });
 
+test('DEMO original lógica usa un pulso registrado y el mismo evento WSS en dos ventanas', async t => {
+  const dispatch = { ...inhibited, demo_original_logica: true };
+  const control = fixture(t, { dispatch });
+  const monitor = fixture(t, { dispatch });
+  await control.open();
+  await monitor.open();
+  assert.equal(control.sync.arm(), true);
+  assert.equal(control.sync.send(64, 10000, 'voice'), true);
+  assert.equal(control.sync.send(64), false);
+  await settle();
+  const pulse = control.movement(64, -200, { duracion_ms: 300 });
+  assert.deepEqual(control.writes[0].physical, { duracion_ms: 300, modalidad: 'voz' });
+  control.respond(0, pulse);
+  await settle();
+  assert.equal(control.poses.length, 0);
+  for (const tab of [control, monitor]) {
+    tab.event(pulse);
+    tab.event(pulse);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 200]]);
+    tab.event(tab.movement(0));
+    assert.equal(tab.poses.at(-1)[0], 0);
+  }
+});
+
+test('Q6 físico exige catálogo, turno y ACK del pulso antes de animar', async t => {
+  const dispatch = { ...inhibited, estado: 'disponible_con_ack', protocolo_dispositivo: 'iot43-e1',
+    dispositivo_listo: true, demo_original: true };
+  const control = fixture(t, { dispatch, physicalBuyer: true });
+  const monitor = fixture(t, { dispatch, controlMode: 'physical' });
+  await control.open();
+  await monitor.open();
+  assert.equal(await control.sync.arm(), true);
+  assert.equal(control.sync.send(64, undefined, 'gestures'), true);
+  assert.equal(control.sync.send(64), false);
+  await settle();
+  const pulse = control.movement(64, -200, { fisico: true, duracion_ms: 300 });
+  const ack = { id_vehiculo: vehicle, tipo_evento: 'ack_dispositivo', id_evento: 'ack-q6',
+    id_movimiento: pulse.id_evento, codigo: 64, duracion_ms: 300, timestamp: date(-100) };
+  assert.equal(control.writes[0].physical.permiso_control, control.permit);
+  for (const tab of [control, monitor]) {
+    tab.event(pulse);
+    assert.equal(tab.poses.length, 0);
+    tab.event({ ...ack, id_evento: 'wrong-pulse', duracion_ms: 350 });
+    assert.equal(tab.poses.length, 0);
+    tab.event(pulse);
+    tab.event({ ...ack, tipo_evento: 'despachado', id_evento: 'sent-q6' });
+    tab.event(ack);
+    tab.event(ack);
+    assert.deepEqual(tab.poses.map(([code, options]) => [code, options.demoAgeMs]), [[64, 100]]);
+  }
+  control.respond(0, pulse);
+  await settle();
+});
+
 test('HTTP registra sin mover y el evento compatible WSS admite ambos órdenes de llegada', async t => {
   const f = fixture(t);
   await f.open();

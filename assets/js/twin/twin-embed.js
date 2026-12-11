@@ -1,5 +1,6 @@
 import { createForkliftModel } from './twin-model.js';
-import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS } from './twin-motion.js';
+import { createTwinMotion, isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS,
+  TWIN_ORIGINAL_PULSE_MS } from './twin-motion.js';
 import { createTwinRenderer } from './twin-renderer.js';
 import { formatCommandName } from '../ui/commandLabels.js';
 import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';
@@ -15,10 +16,10 @@ export function mountTwinEmbed(host) {
   const front = model.getObjectByName('work-lamp-lens').material;
   const rear = model.getObjectByName('rear-lens').material;
   const seen = new Set();
-  const physical = createTwinPhysicalEvents({ apply({ movement, remainingMs }) {
+  const physical = createTwinPhysicalEvents({ apply({ movement, remainingMs, demoAgeMs }) {
     origin = 'Pose estimada · ACK';
     if (isTwinDirection(movement.codigo) && remainingMs < TIMED.minDurationMs) stop();
-    else command(movement.codigo, remainingMs, origin, true);
+    else command(movement.codigo, remainingMs, origin, true, demoAgeMs);
   } });
   let vehicle;
   let lastEvent = -Infinity;
@@ -37,14 +38,14 @@ export function mountTwinEmbed(host) {
     return state.pending;
   }
 
-  function command(code, durationMs, evidence, confirmed = false) {
+  function command(code, durationMs, evidence, confirmed = false, demoAgeMs) {
     if (!renderer || (document.hidden && evidence === 'Simulación') || !Object.hasOwn(TWIN_COMMANDS, code)) return;
     if (isTwinDirection(code) && (!Number.isInteger(durationMs) || durationMs < TIMED.minDurationMs ||
         durationMs > TIMED.extendedDurationMs)) return;
     if (code === 64 && motion.advance().state === 'demostracion') return;
     origin = evidence;
     lastLabel = formatCommandName(TWIN_COMMANDS[code]);
-    paint(motion.dispatch(code, { durationMs, confirmed }));
+    paint(motion.dispatch(code, { durationMs, confirmed, demoAgeMs }));
     renderer.invalidate();
   }
 
@@ -66,7 +67,7 @@ export function mountTwinEmbed(host) {
       return;
     }
     if (vehicle !== event.id_vehiculo || typeof event.id_evento !== 'string' || seen.has(event.id_evento) ||
-        !Object.hasOwn(TWIN_COMMANDS, event.codigo) || event.codigo === 64) return;
+        !Object.hasOwn(TWIN_COMMANDS, event.codigo)) return;
     const time = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(event.timestamp) ? event.timestamp : event.timestamp + 'Z');
     if (isPhysicalEvidence(event) || isPhysicalMovement(event)) {
       if (Math.abs(Date.now() - time) <= 30000) physical.accept(event, time);
@@ -74,6 +75,7 @@ export function mountTwinEmbed(host) {
     }
     if (!Number.isFinite(time) || time < lastEvent || Math.abs(Date.now() - time) > 30000) return;
     if (event.tipo_evento !== 'movimiento') return;
+    if (event.codigo === 64 && event.duracion_ms !== TWIN_ORIGINAL_PULSE_MS) return;
     seen.add(event.id_evento);
     if (seen.size > 128) seen.delete(seen.values().next().value);
     if (event.codigo === 0) {
@@ -86,7 +88,8 @@ export function mountTwinEmbed(host) {
         status.textContent = 'Orden registrada · duración sin informar';
         return;
       }
-      command(event.codigo, Math.floor(event.duracion_ms - Math.max(0, Date.now() - time)), 'Pose estimada · Registro lógico');
+      const age = Math.max(0, Date.now() - time);
+      command(event.codigo, Math.floor(event.duracion_ms - age), 'Pose estimada · Registro lógico', false, age);
     }
   }
 

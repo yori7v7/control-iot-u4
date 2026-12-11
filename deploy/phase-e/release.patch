@@ -49,12 +49,13 @@ index 1ca63a3..d451912 100644
                  raise DemoExecutionCancelled()
              return state
 diff --git a/app/platform43/operations.py b/app/platform43/operations.py
-index 05e1f0c..51852d0 100644
+index 05e1f0c..766d87c 100644
 --- a/app/platform43/operations.py
 +++ b/app/platform43/operations.py
-@@ -1,9 +1,13 @@
+@@ -1,9 +1,14 @@
  """Contratos de control y monitoreo de 4.2 detrás de autorización por unidad."""
 -from fastapi import APIRouter, Request
++import logging
 +from typing import Annotated, Literal
 +
 +from fastapi import APIRouter, Request, Response
@@ -67,7 +68,7 @@ index 05e1f0c..51852d0 100644
  from app.models.demo_execution import DemoExecutionResponse
  from app.models.demos import DemoResponse, DemoMovementResponse
  from app.models.history import HistoryResponse
-@@ -13,13 +17,57 @@ from app.models.vehicles import VehicleResponse
+@@ -13,12 +18,57 @@ from app.models.vehicles import VehicleResponse
  from app.repositories.state import StateRepository
  from app.repositories.vehicles import VehicleRepository
  from app.websocket.publisher import MovementEventPublisher
@@ -75,11 +76,12 @@ index 05e1f0c..51852d0 100644
  from .capabilities import command_catalog, permits_original
  from .demos import AuthorizedDemo, demo_entry, descriptions, operational_steps
  from .models import Id
-+from .physical_e import VEHICLE, duration
++from .physical_e import DIRECTIONS, Q6_PULSE_MS, VEHICLE, duration
  from .security import Actor, Database, all_rows, audit, authorized_unit, conflict, missing
  
  router = APIRouter(prefix="/plataforma", tags=["4.3 Control y monitoreo"])
- 
++logger = logging.getLogger(__name__)
++
 +ControlToken = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
 +
 +
@@ -121,11 +123,43 @@ index 05e1f0c..51852d0 100644
 +    await run_in_threadpool(check_buyer, db, actor.key, vehicle)
 +    await request.app.state.websocket_manager.physical.release(actor.key, data.permiso_control)
 +    return Response(status_code=204)
-+
+ 
  
  def allowed_command(cursor, key, vehicle, command_id, *, lock=False, check_original=True):
-     actor, row = authorized_unit(cursor, key, vehicle, lock=lock)
-@@ -139,10 +187,22 @@ def save_movement(db, key, vehicle, command_id, demos_active):
+@@ -71,11 +121,16 @@ def get_commands(vehicle: Id, actor: Actor, db: Database, request: Request):
+         if not (row["activo"] and row["modelo_activo"]):
+             return []
+         commands = command_catalog(cursor, row, current.role)
+-        ready = request.app.state.websocket_manager.dispatch_status(vehicle)["demo_original"]
+-        original_ready = ready and permits_original(commands)
++        status = request.app.state.websocket_manager.dispatch_status(vehicle)
++        original_ready = original_available(vehicle, status, commands)
+         return [command for code, command in commands.items() if code != 64 or original_ready]
+ 
+ 
++def original_available(vehicle, status, commands):
++    return permits_original(commands) and (status["demo_original"] or
++                                            (vehicle == VEHICLE and status["estado"] == "inhibido"))
++
++
+ @router.get("/vehiculos/{vehicle}/despacho")
+ def dispatch_status(vehicle: Id, actor: Actor, db: Database, request: Request):
+     status = request.app.state.websocket_manager.dispatch_status(vehicle)
+@@ -85,10 +140,12 @@ def dispatch_status(vehicle: Id, actor: Actor, db: Database, request: Request):
+             current.role == "usuario" and row["activo"] and row["modelo_activo"]
+         ) else {}
+         status["demo_original"] = status["demo_original"] and permits_original(commands)
++        status["demo_original_logica"] = vehicle == VEHICLE and status["estado"] == "inhibido" and permits_original(commands)
+         if current.role == "usuario":
++            original_ready = original_available(vehicle, status, commands)
+             status["revision_comandos"] = ",".join(
+                 str(command["id_comando"]) for code, command in commands.items()
+-                if code != 64 or status["demo_original"]
++                if code != 64 or original_ready
+             )
+     return status
+ 
+@@ -139,20 +196,51 @@ def save_movement(db, key, vehicle, command_id, demos_active):
  
  
  @router.post("/vehiculos/{vehicle}/movimientos", response_model=MovementResponse)
@@ -140,16 +174,27 @@ index 05e1f0c..51852d0 100644
 +        await physical.emit("s")
      async with app.platform_lock:
          code = await run_in_threadpool(command_code, db, actor.key, vehicle, data.id_comando)
+         dispatch = app.websocket_manager.dispatch_status(vehicle)
++        hold = None
 +        if physical_mode:
 +            if code != 0 and not authorized():
 +                raise conflict("Se requiere un turno físico vigente.")
-+            hold = duration(code, data.duracion_ms, data.modalidad)
++            hold = duration(code, data.duracion_ms, data.modalidad, allow_original=dispatch["demo_original"])
 +            if hold is None:
 +                raise conflict("La orden o su duración quedan fuera del control físico autorizado.")
-         dispatch = app.websocket_manager.dispatch_status(vehicle)
++        elif code in DIRECTIONS and data.duracion_ms is not None:
++            hold = duration(code, data.duracion_ms, data.modalidad)
++            if hold is None:
++                raise conflict("La duración queda fuera del límite de la modalidad.")
          if dispatch["demo_original_pendiente"] and code not in (0, 128):
-             raise conflict("Interrumpe la DEMO original con CLAXON. DETENER sólo libera las salidas.")
-@@ -152,7 +212,12 @@ async def move(vehicle: Id, data: MovementRequest, actor: Actor, db: Database, r
+-            raise conflict("Interrumpe la DEMO original con CLAXON. DETENER sólo libera las salidas.")
++            raise conflict("Espera el fin de la DEMO original o solicita su cancelación.")
+         if code == 64 and not dispatch["demo_original"]:
+-            raise conflict("DEMO original requiere despacho autorizado y firmware compatible conectado.")
++            if vehicle != VEHICLE or app.websocket_manager.dispatch or data.duracion_ms not in (None, Q6_PULSE_MS):
++                raise conflict("DEMO original requiere despacho autorizado y firmware compatible conectado.")
++            hold = Q6_PULSE_MS
+         if code == 0 and app.demo_execution_manager.is_active(vehicle):
              await app.demo_execution_manager.cancel_vehicle(vehicle)
          response = await run_in_threadpool(save_movement, db, actor.key, vehicle, data.id_comando,
                                             app.demo_execution_manager.is_active(vehicle))
@@ -158,12 +203,19 @@ index 05e1f0c..51852d0 100644
 +            event = MovementEvent.from_movement(response).model_dump(mode="json")
 +            event.update(duracion_ms=hold, _authorized=authorized)
 +            await app.websocket_manager.broadcast(vehicle, event)
++        elif hold is not None:
++            event = MovementEvent.from_movement(response).model_dump(mode="json")
++            event["duracion_ms"] = hold
++            try:
++                await app.websocket_manager.broadcast(vehicle, event)
++            except Exception:
++                logger.warning("No fue posible notificar por WebSocket la orden registrada.")
 +        else:
 +            await MovementEventPublisher(app.websocket_manager).publish(response)
          return response
  
  
-@@ -188,12 +253,26 @@ def verify_demo(db, actor, vehicle, demo, action, original_pending=False):
+@@ -188,12 +276,26 @@ def verify_demo(db, actor, vehicle, demo, action, original_pending=False):
  
  
  @router.post("/vehiculos/{vehicle}/demos/{demo}/ejecutar", response_model=DemoExecutionResponse, status_code=202)
@@ -194,10 +246,10 @@ index 05e1f0c..51852d0 100644
  @router.post("/vehiculos/{vehicle}/demos/{demo}/cancelar", response_model=DemoExecutionResponse)
 diff --git a/app/platform43/physical_e.py b/app/platform43/physical_e.py
 new file mode 100644
-index 0000000..d3e4112
+index 0000000..da3e89c
 --- /dev/null
 +++ b/app/platform43/physical_e.py
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,232 @@
 +"""Bounded control for the installed forklift. The existing WSS dispatcher owns it."""
 +import asyncio
 +import time
@@ -210,6 +262,9 @@ index 0000000..d3e4112
 +
 +VEHICLE = 1
 +PROTOCOL = "iot43-e1"
++Q6_PROTOCOL = "q6-claxon-v1"
++Q6_PULSE_MS = 300
++Q6_GUARD_S = 21
 +DIRECTIONS = frozenset((1, 2, 4, 5, 6, 8, 9, 10))
 +AUXILIARY = frozenset((16, 32, 128))
 +LEASE_S = 3.5
@@ -220,7 +275,7 @@ index 0000000..d3e4112
 +    return digest(secret, text.encode("ascii"), "sha256").hex()
 +
 +
-+def duration(code, millis, source):
++def duration(code, millis, source, *, allow_original=False):
 +    if code in DIRECTIONS:
 +        if millis is None:
 +            return None
@@ -228,6 +283,8 @@ index 0000000..d3e4112
 +            return millis
 +    elif code in AUXILIARY and (millis is None or 1 <= millis <= 1000):
 +        return min(millis or 300, 300)
++    elif code == 64 and allow_original and millis in (None, Q6_PULSE_MS):
++        return Q6_PULSE_MS
 +    elif code == 0:
 +        return 0
 +    return None
@@ -244,7 +301,7 @@ index 0000000..d3e4112
 +
 +
 +class Peer:
-+    def __init__(self, socket, key, validate):
++    def __init__(self, socket, key, validate, *, original=False):
 +        self.socket, self.key, self.validate = socket, key, validate
 +        self.nonce = token_hex(16)
 +        self.seq = 0
@@ -253,10 +310,19 @@ index 0000000..d3e4112
 +        self.last_ack = time.monotonic()
 +        self.pending = {}
 +        self.lock = asyncio.Lock()
++        self.original = original
++        self.original_until = 0.0
++
++    def original_active(self):
++        return time.monotonic() < self.original_until
 +
 +    async def send(self, kind, code=0, millis=0, event=None, allowed=None):
 +        async with self.lock:
 +            if allowed is not None and not allowed():
++                return None
++            if code == 64 and (not self.original or kind != "m" or millis != Q6_PULSE_MS):
++                return None
++            if self.original_active() and code not in (0, 128):
 +                return None
 +            if self.closed or len(self.pending) >= 16:
 +                raise RuntimeError("Canal de dispositivo sin acuses.")
@@ -265,6 +331,8 @@ index 0000000..d3e4112
 +            now = int(time.time() * 1000)
 +            text = f"{kind}|{self.nonce}|{frame.seq}|{frame.event}|{code}|{millis}|{now}|1500"
 +            self.pending[frame.seq] = frame
++            if code == 64:
++                self.original_until = frame.sent + Q6_GUARD_S
 +            await asyncio.wait_for(self.socket.send_json({"p": text, "mac": signature(self.key, text)}), .6)
 +            return frame
 +
@@ -288,6 +356,10 @@ index 0000000..d3e4112
 +        self.last_ack = time.monotonic()
 +        if frame.seq == 1 and frame.kind == "n":
 +            self.ready = True
++        if self.original_active() and (frame.kind in ("s", "n", "p") or
++                                       (frame.kind == "m" and frame.code in (0, 128))):
++            # The firmware starts cancellation with 30 ms neutral, then pulses CLAXON for 300 ms.
++            self.original_until = min(self.original_until, self.last_ack + .4)
 +        return frame
 +
 +
@@ -411,26 +483,34 @@ index 0000000..d3e4112
 +                task.cancel()
 +            await asyncio.gather(receiving, pulsing, return_exceptions=True)
 diff --git a/app/platform43/sockets.py b/app/platform43/sockets.py
-index c209987..c0ec949 100644
+index c209987..23e8ad6 100644
 --- a/app/platform43/sockets.py
 +++ b/app/platform43/sockets.py
-@@ -1,6 +1,7 @@
+@@ -1,7 +1,9 @@
  """WSS de navegador con ticket de un uso y canal de dispositivo independiente."""
  import asyncio
  import logging
 +from datetime import UTC, datetime
  from hmac import compare_digest
++from pathlib import Path
  from secrets import token_urlsafe
  from uuid import uuid4
-@@ -14,6 +15,7 @@ from app.websocket.events import InitialStateEvent
+ 
+@@ -14,11 +16,13 @@ from app.websocket.events import InitialStateEvent
  from app.websocket.manager import WebSocketManager
  from .models import Id
  from .operations import state
-+from .physical_e import AUXILIARY, PROTOCOL, VEHICLE, PhysicalChannel, Peer
++from .physical_e import AUXILIARY, PROTOCOL, Q6_PROTOCOL, VEHICLE, PhysicalChannel, Peer
  from .security import Actor, Database, authorized_unit, digest, missing, one, unit
  
  logger = logging.getLogger(__name__)
-@@ -96,6 +98,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+ router = APIRouter(prefix="/plataforma", tags=["4.3 WebSocket"])
+ ORIGINAL_PROTOCOL = "q6-q7-v1"
++ORIGINAL_APPROVAL = Path(r"C:\ProgramData\VehiculoIoT\Cutover43\dispatch.q6.verified")
+ 
+ 
+ @router.post("/vehiculos/{vehicle}/ticket", status_code=201)
+@@ -96,6 +100,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
          actor, version = await run_in_threadpool(consume, db, protocol[1], vehicle)
          sub = Subscription(socket, db, vehicle, actor, version)
          await app.websocket_manager.connect(vehicle, sub, lambda: run_in_threadpool(sub.check, initial=True))
@@ -439,7 +519,7 @@ index c209987..c0ec949 100644
          await maintain(socket, sub.check)
      except asyncio.CancelledError:
          pass
-@@ -110,6 +114,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
+@@ -110,6 +116,8 @@ async def browser(socket: WebSocket, vehicle: Id, db: Database):
          if sub:
              with CancelScope(shield=True):
                  await app.websocket_manager.disconnect(vehicle, sub, close=False)
@@ -448,10 +528,11 @@ index c209987..c0ec949 100644
  
  
  def verify_device(db, vehicle, key):
-@@ -130,8 +136,35 @@ class PlatformEvents(WebSocketManager):
+@@ -130,8 +138,38 @@ class PlatformEvents(WebSocketManager):
          self.devices = {}
          self.device_lock = asyncio.Lock()
          self.original_pending = set()
++        self.original_verified = dispatch and ORIGINAL_APPROVAL.is_file()
 +        self.physical = PhysicalChannel(self.report_physical)
 +        self.controllers = {}
 +
@@ -477,14 +558,16 @@ index c209987..c0ec949 100644
      def dispatch_status(self, vehicle):
 +        if vehicle == VEHICLE:
 +            ready = self.physical.ready()
++            peer = self.physical.peer
 +            return {"estado": ("inhibido" if not self.dispatch else
 +                               "disponible_con_ack" if ready else "sin_dispositivo"),
 +                    "protocolo_dispositivo": PROTOCOL, "dispositivo_listo": ready,
-+                    "demo_original": False, "demo_original_pendiente": False}
++                    "demo_original": bool(self.original_verified and ready and peer and peer.original),
++                    "demo_original_pendiente": bool(peer and peer.original_active())}
          device = self.devices.get(vehicle)
          return {
              "estado": "inhibido" if not self.dispatch else "sin_dispositivo" if device is None else "disponible_sin_ack",
-@@ -142,6 +175,24 @@ class PlatformEvents(WebSocketManager):
+@@ -142,6 +180,26 @@ class PlatformEvents(WebSocketManager):
      async def to_device(self, vehicle, event, should_send=None):
          if not self.dispatch:
              return "inhibido"
@@ -496,6 +579,8 @@ index c209987..c0ec949 100644
 +                await self.physical.emit("s")
 +                self.physical.demo_lease = None
 +            elif kind in ("movimiento", "demo_movimiento") and (code == 0 or self.physical.valid_lease()):
++                if code == 64 and (kind != "movimiento" or not self.dispatch_status(vehicle)["demo_original"]):
++                    return "inhibido"
 +                def allowed():
 +                    if kind == "demo_movimiento":
 +                        demo = self.physical.demo_lease
@@ -509,7 +594,7 @@ index c209987..c0ec949 100644
          kind, code = event.get("tipo_evento"), event.get("codigo")
          async with self.device_lock:
              device = self.devices.get(vehicle)
-@@ -173,15 +224,25 @@ class PlatformEvents(WebSocketManager):
+@@ -173,15 +231,25 @@ class PlatformEvents(WebSocketManager):
              return "enviado_sin_ack"
  
      async def stop_device(self, vehicle):
@@ -535,7 +620,7 @@ index c209987..c0ec949 100644
          async with self.device_lock:
              devices = tuple(self.devices.values())
              self.devices.clear()
-@@ -203,6 +264,25 @@ async def device(socket: WebSocket, vehicle: Id, db: Database):
+@@ -203,6 +271,26 @@ async def device(socket: WebSocket, vehicle: Id, db: Database):
          verify_device(db, vehicle, key)
  
      events = app.websocket_manager
@@ -543,7 +628,8 @@ index c209987..c0ec949 100644
 +        if socket.headers.getlist("x-iot-device") != [PROTOCOL] or not credentials[0].isascii():
 +            await socket.close(code=1008)
 +            return
-+        peer = Peer(socket, credentials[0][7:].encode("ascii"), validate)
++        peer = Peer(socket, credentials[0][7:].encode("ascii"), validate,
++                    original=socket.headers.getlist("x-iot-demo") == [Q6_PROTOCOL])
 +        try:
 +            await run_in_threadpool(validate)
 +            async with events.device_lock:
@@ -562,7 +648,7 @@ index c209987..c0ec949 100644
      try:
          await run_in_threadpool(validate)
 diff --git a/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino b/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
-index 003021a..3b3da6b 100644
+index 003021a..68c3c21 100644
 --- a/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
 +++ b/firmware/Excavadora_IoT_AWS/Excavadora_IoT_AWS.ino
 @@ -12,6 +12,12 @@ static_assert(sizeof(IOT43_AP_PASSWORD) >= 9 && sizeof(IOT43_AP_PASSWORD) <= 64,
@@ -584,7 +670,7 @@ index 003021a..3b3da6b 100644
  const char* IOT43_AUTH_HEADER = "Authorization: Bearer " IOT43_DEVICE_TOKEN
 -#ifdef IOT43_ENABLE_PHYSICAL_DEMO
 +#if defined(IOT43_PHASE_E)
-+  "\r\nX-IoT-Device: iot43-e1"
++  "\r\nX-IoT-Device: iot43-e1\r\nX-IoT-Demo: q6-claxon-v1"
 +#elif defined(IOT43_ENABLE_PHYSICAL_DEMO)
    "\r\nX-IoT-Demo: q6-q7-v1"
  #endif
@@ -650,17 +736,18 @@ index 003021a..3b3da6b 100644
        demoActiva = false;
        pasoDemoActivo = false;
  
-@@ -1071,6 +1098,9 @@ void procesarSerial() {
+@@ -1071,6 +1098,10 @@ void procesarSerial() {
    }
  
    if (comando == 'R') {
 +#ifdef IOT43_PHASE_E
 +    controlE.localStop();
++    if (PhaseEOutput::demoState != PhaseEOutput::DemoState::idle) return;
 +#endif
      grua.paradaSeguridad();
      gestorWiFi.borrarCredencialesYReiniciar(
        "Comando R desde Monitor Serie"
-@@ -1078,6 +1108,11 @@ void procesarSerial() {
+@@ -1078,6 +1109,11 @@ void procesarSerial() {
      return;
    }
  
@@ -672,7 +759,7 @@ index 003021a..3b3da6b 100644
  #ifdef IOT43_DEVICE_ID
    if (clienteAWS.conectado()) {
      if (comando != '0' && comando != 'C') return;
-@@ -1089,6 +1124,9 @@ void procesarSerial() {
+@@ -1089,6 +1125,9 @@ void procesarSerial() {
  
  void setup() {
    Serial.begin(115200);
@@ -682,7 +769,7 @@ index 003021a..3b3da6b 100644
    delay(100);
  
    Serial.println();
-@@ -1097,7 +1135,9 @@ void setup() {
+@@ -1097,7 +1136,9 @@ void setup() {
    Serial.println("       EXCAVADORA IoT - AWS");
    Serial.println("========================================");
  
@@ -694,10 +781,10 @@ index 003021a..3b3da6b 100644
    Serial.println();
 diff --git a/firmware/Excavadora_IoT_AWS/PhaseEControl.h b/firmware/Excavadora_IoT_AWS/PhaseEControl.h
 new file mode 100644
-index 0000000..f3eeb12
+index 0000000..6badd64
 --- /dev/null
 +++ b/firmware/Excavadora_IoT_AWS/PhaseEControl.h
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,269 @@
 +#pragma once
 +
 +#include <ArduinoJson.h>
@@ -715,6 +802,14 @@ index 0000000..f3eeb12
 +volatile uint8_t active = 0;
 +volatile bool leaseFault = false;
 +
++constexpr uint8_t demo = 64;
++constexpr uint8_t horn = 128;
++constexpr uint16_t pulseTicks = 30;
++constexpr uint16_t guardTicks = 2000;
++enum class DemoState : uint8_t { idle, running, gap, cancelling };
++volatile DemoState demoState = DemoState::idle;
++volatile uint16_t demoTicks = 0;
++
 +// The timer runs even while TLS, network I/O or the main loop is stalled.
 +inline void IRAM_ATTR write(uint8_t value) {
 +  GPOC = latch;
@@ -727,8 +822,52 @@ index 0000000..f3eeb12
 +  GPOS = latch;
 +}
 +
++inline void IRAM_ATTR cancelDemo() {
++  if (demoState != DemoState::running) return;
++  write(0);
++  active = 0;
++  remaining = 0;
++  demoState = DemoState::gap;
++  demoTicks = 3;
++}
++
++void IRAM_ATTR tickDemo() {
++  if (demoState == DemoState::idle) return;
++  if (demoTicks) --demoTicks;
++  if (demoState == DemoState::running) {
++    if (!lease) leaseFault = true;
++    if (!lease || !demoTicks) cancelDemo();
++  } else if (!demoTicks) {
++    if (demoState == DemoState::gap) {
++      write(horn);
++      demoState = DemoState::cancelling;
++      demoTicks = pulseTicks;
++    } else {
++      write(0);
++      demoState = DemoState::idle;
++    }
++  }
++}
++
++bool startOriginal() {
++  if (demoState != DemoState::idle) return false;
++  delay(30);
++  noInterrupts();
++  const bool allowed = lease && !leaseFault && demoState == DemoState::idle;
++  if (allowed) {
++    remaining = pulseTicks;
++    active = demo;
++    demoTicks = guardTicks;
++    demoState = DemoState::running;
++    write(demo);
++  }
++  interrupts();
++  return allowed;
++}
++
 +void IRAM_ATTR tick() {
 +  if (lease) --lease;
++  tickDemo();
 +  if (remaining) --remaining;
 +  if (active && (!remaining || !lease)) {
 +    if (!lease) leaseFault = true;
@@ -740,7 +879,8 @@ index 0000000..f3eeb12
 +
 +void stop(bool revoke = false) {
 +  noInterrupts();
-+  write(0);
++  cancelDemo();
++  if (demoState != DemoState::cancelling) write(0);
 +  remaining = 0;
 +  active = 0;
 +  if (revoke) lease = 0;
@@ -764,6 +904,16 @@ index 0000000..f3eeb12
 +    stop();
 +    return true;
 +  }
++  if (code == demo) {
++    if (demoState != DemoState::idle) return false;
++    stop();
++    return startOriginal();
++  }
++  noInterrupts();
++  const bool demoInProgress = demoState != DemoState::idle;
++  if (demoInProgress && code == horn) cancelDemo();
++  interrupts();
++  if (demoInProgress) return code == horn;
 +  stop();
 +  delay(30);
 +  noInterrupts();
@@ -808,10 +958,12 @@ index 0000000..f3eeb12
 +    switch (code) {
 +      case 1: case 2: case 4: case 5: case 6: case 8: case 9: case 10:
 +        return kind == 'd' ? ms >= 30 && ms <= 12000 : ms >= 100 && ms <= 10000;
++      case 64:
++        return kind == 'm' && ms == PhaseEOutput::pulseTicks * 10;
 +      case 16: case 32: case 128:
 +        return ms >= 10 && ms <= 300;
 +      default:
-+        return false;  // Q6 requires separately verified cancellation.
++        return false;
 +    }
 +  }
 +
@@ -873,7 +1025,8 @@ index 0000000..f3eeb12
 +    if (kind == 'n' && code == 0 && ms == 0) {
 +      PhaseEOutput::stop(true);
 +      done = true;
-+      Serial.println("[E] STOP firmado: salidas en cero.");
++      Serial.println(PhaseEOutput::demoState == PhaseEOutput::DemoState::idle
++          ? "[E] STOP firmado: salidas en cero." : "[E] STOP firmado: cancelacion solicitada.");
 +    } else if (kind == 's' && code == 0 && ms == 0) {
 +      PhaseEOutput::stop();
 +      done = true;
@@ -903,10 +1056,10 @@ index 0000000..f3eeb12
 +};
 diff --git a/tests/test_phase_e.py b/tests/test_phase_e.py
 new file mode 100644
-index 0000000..2cdf63d
+index 0000000..c307771
 --- /dev/null
 +++ b/tests/test_phase_e.py
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,146 @@
 +import asyncio
 +import time
 +from types import SimpleNamespace
@@ -1013,6 +1166,30 @@ index 0000000..2cdf63d
 +    assert duration(128, 500, "sensores") == 300
 +    assert duration(0, 10000, "voz") == 0
 +    assert duration(64, 300, "voz") is None
++    assert duration(64, 300, "voz", allow_original=True) == 300
++    assert duration(64, 15000, "voz", allow_original=True) is None
++
++
++def test_original_single_pulse_stop_and_capability():
++    async def exercise():
++        socket = Socket()
++        peer = Peer(socket, b"synthetic-credential", lambda: None)
++        assert await peer.send("m", 64, 300) is None
++        assert not socket.sent
++        peer = Peer(socket, b"synthetic-credential", lambda: None, original=True)
++        peer.accept(ack(peer, await peer.send("n")))
++        assert await peer.send("d", 64, 300) is None
++        assert await peer.send("m", 64, 301) is None
++        frame = await peer.send("m", 64, 300)
++        peer.accept(ack(peer, frame))
++        assert peer.original_active()
++        assert await peer.send("m", 64, 300) is None
++        assert await peer.send("m", 1, 500) is None
++        stop = await peer.send("s")
++        peer.accept(ack(peer, stop))
++        assert 0 < peer.original_until - time.monotonic() <= .4
++        assert len(socket.sent) == 3
++    asyncio.run(exercise())
 +
 +
 +def test_physical_lease_is_bound_to_browser_session_and_released_on_disconnect():

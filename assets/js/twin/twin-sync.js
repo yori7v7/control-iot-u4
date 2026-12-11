@@ -1,7 +1,8 @@
 import { movementMatches } from '../controllers/CommandService.js';
 import { Command } from '../models/Command.js';
 import { maintainLease } from '../services/physical-heartbeat.js';
-import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits } from './twin-motion.js';
+import { isTwinDirection, TWIN_COMMANDS, TWIN_MOTION_LIMITS as limits,
+  TWIN_ORIGINAL_ESTIMATE_MS, TWIN_ORIGINAL_PULSE_MS, TWIN_ORIGINAL_SIMULATION_MS } from './twin-motion.js';
 import { createTwinPhysicalEvents, isPhysicalEvidence, isPhysicalMovement } from './twin-physical-events.js';
 
 const FRESH_MS = 30000;
@@ -27,10 +28,10 @@ function physicalReady(status) {
     status.dispositivo_listo === true;
 }
 
-function catalogFor(rows, vehicleId) {
+function catalogFor(rows, vehicleId, originalAllowed) {
   const catalog = new Map();
   for (const command of Command.forVehicle(rows, vehicleId)) {
-    if (!command.active || command.code === 64 || !Object.hasOwn(TWIN_COMMANDS, command.code)) continue;
+    if (!command.active || (command.code === 64 && !originalAllowed) || !Object.hasOwn(TWIN_COMMANDS, command.code)) continue;
     if (catalog.has(command.code)) throw new TypeError('Código activo ambiguo.');
     catalog.set(command.code, command);
   }
@@ -69,19 +70,25 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   let reconciling;
   let demo;
   let remoteDemo;
+  let originalUntil = 0;
   const seen = new Set();
   const retired = new Map();
   const acknowledged = new Set();
   const evidenceOrder = new Map();
-  const physical = createTwinPhysicalEvents({ now, confirm: confirmPhysicalTicket, apply({ movement, id, remainingMs }) {
+  const physical = createTwinPhysicalEvents({ now, confirm: confirmPhysicalTicket, apply({ movement, id, remainingMs, demoAgeMs }) {
     acknowledged.add(id);
     if (acknowledged.size > 128) acknowledged.delete(acknowledged.values().next().value);
     if (movement.codigo === 0) {
+      const original = originalPending();
+      originalUntil = 0;
       animate(movement, 0);
-      publish('DETENER reconocido por el dispositivo. Salida reportada en cero.');
+      publish(original ? 'DETENER reconocido. Cancelación de DEMO original solicitada.'
+        : 'DETENER reconocido por el dispositivo. Salida reportada en cero.');
     } else if (!priorityStop) {
-      animate(movement, remainingMs);
-      publish('ACK recibido del dispositivo. Pose estimada.');
+      if (movement.codigo === 128) originalUntil = 0;
+      animate(movement, remainingMs, demoAgeMs);
+      publish(movement.codigo === 64 ? 'Pulso Q6 reconocido. Secuencia estimada.'
+        : 'ACK recibido del dispositivo. Pose estimada.');
     }
   } });
 
@@ -106,6 +113,10 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     return state.ready && state.ws === 'connected' && state.dispatch &&
       (controlMode === 'physical' ? physicalBuyer && physicalReady(state.dispatch) : inhibited(state.dispatch)) &&
       catalog.has(0) && sessionValid() && !stopPending && !claiming && !scope.signal.aborted;
+  }
+
+  function originalPending() {
+    return elapsed() < originalUntil || state.dispatch?.demo_original_pendiente === true;
   }
 
   function arm() {
@@ -168,6 +179,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
   function stop({ disarm = false, reason, request = true, force = false } = {}) {
     const shouldWrite = mayNeedStop || (force && state.armed && !stopRecorded);
     const permit = lease;
+    if (!permit) originalUntil = 0;
     if (!stopPending && (shouldWrite || !latestRequest?.stop)) invalidate();
     remoteDemo = undefined;
     if (controlMode !== 'physical' || disarm || force || shouldWrite || !request) onStop();
@@ -270,7 +282,8 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         first ? api.getVehicleState(options) : state.stored,
         first ? api.getDemos(options) : state.demos]);
       if (scope.signal.aborted || version !== connection) return;
-      const next = catalogFor(rows, vehicleId);
+      const next = catalogFor(rows, vehicleId, controlMode === 'physical'
+        ? dispatch.demo_original === true : inhibited(dispatch) && dispatch.demo_original_logica === true);
       if (state.armed && [...catalog.values()].some(command => next.get(command.code)?.id !== command.id)) {
         stop({ disarm: true, reason: 'Cambió el catálogo efectivo. Vuelve a armar al verificarlo.' });
       }
@@ -308,15 +321,19 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     } else publish();
   }
 
-  function animate(event, durationMs) {
-    if (event.codigo === 64 || !Object.hasOwn(TWIN_COMMANDS, event.codigo)) return;
+  function animate(event, durationMs, demoAgeMs) {
+    if (!Object.hasOwn(TWIN_COMMANDS, event.codigo)) return;
     if (event.fisico && isTwinDirection(event.codigo) && !Number.isInteger(durationMs)) return;
     if (isTwinDirection(event.codigo) && durationMs < limits.minDurationMs && event.tipo_evento !== 'demo_movimiento') {
       onStop();
       return;
     }
-    if (isTwinDirection(event.codigo)) stopRecorded = false;
-    onPose(event.codigo, { durationMs }, event);
+    if (event.codigo === 64) {
+      const estimated = event.fisico ? TWIN_ORIGINAL_ESTIMATE_MS : TWIN_ORIGINAL_SIMULATION_MS;
+      originalUntil = Math.max(originalUntil, elapsed() + estimated - (demoAgeMs ?? 0));
+    }
+    if (isTwinDirection(event.codigo) || event.codigo === 64) stopRecorded = false;
+    onPose(event.codigo, { durationMs, ...(demoAgeMs !== undefined && { demoAgeMs }) }, event);
   }
 
   function remainingDuration(event, time) {
@@ -343,7 +360,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         remaining = Math.min(remaining, remainingDuration(event, eventTime(event.timestamp, localClock)));
       }
     }
-    if (!ticket.stop) animate(event, remaining);
+    if (!ticket.stop && event.codigo !== 64) animate(event, remaining);
     publish(ticket.stop ? 'DETENER registrado y observado por WSS.' :
       'Orden registrada y correlacionada por WSS. Pose estimada.');
   }
@@ -391,7 +408,12 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
     }
     if (event.tipo_evento === 'movimiento') {
       state.stored = { comando: event.comando };
+      if (event.codigo === 64 && event.duracion_ms === TWIN_ORIGINAL_PULSE_MS && !stopPending &&
+          now() - time < TWIN_ORIGINAL_SIMULATION_MS) {
+        animate(event, event.duracion_ms, Math.max(0, now() - time));
+      }
       if (event.codigo === 0) {
+        originalUntil = 0;
         if (!pending?.stop && !stopPending) {
           mayNeedStop = false;
           stopRecorded = true;
@@ -402,7 +424,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (candidate && !pending.matched) {
         if (pending.events.length < MAX_CANDIDATES) pending.events.push(event);
         match(pending);
-      } else if (!event.fisico && event.codigo !== 0 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
+      } else if (!event.fisico && event.codigo !== 0 && event.codigo !== 64 && !stopPending && !(retired.get(event.id_comando) > elapsed()) &&
           (!pending?.response || !movementMatches(event, pending.response))) {
         if (!isTwinDirection(event.codigo)) animate(event);
         else if (Number.isInteger(event.duracion_ms)) animate(event, remainingDuration(event, time));
@@ -458,7 +480,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       if (!ticket.stop) {
         if (ticket.demoId) demo = { id: ticket.demoId, acceptEvents: true };
         mayNeedStop = mayNeedStop || Boolean(ticket.demoId) ||
-          (ticket.command && isTwinDirection(ticket.command.code));
+          (ticket.command && (isTwinDirection(ticket.command.code) || ticket.command.code === 64));
         if (mayNeedStop) stopRecorded = false;
         if (ticket.command && isTwinDirection(ticket.command.code) && !permit) {
           clearTimeout(deadline);
@@ -470,7 +492,7 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
         if (ticket === latestRequest) publish('DEMO programada aceptada. Sus pasos se observan por WSS.');
         return;
       }
-      const response = await api.sendCommand(ticket.command.id, permit || remaining !== undefined ? {
+      const response = await api.sendCommand(ticket.command.id, permit || remaining !== undefined || ticket.command.code === 64 ? {
         ...(permit && { permiso_control: permit }),
         duracion_ms: ticket.stop ? 0 : remaining ?? ticket.durationMs ?? 300,
         modalidad: { manual: 'manual', gestures: 'gestos', sensors: 'sensores', voice: 'voz' }[ticket.mode] || 'manual',
@@ -559,6 +581,11 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
       publish('Esa orden no está autorizada para la unidad.');
       return false;
     }
+    if (code === 64) {
+      if (originalPending()) return false;
+      durationMs = TWIN_ORIGINAL_PULSE_MS;
+      originalUntil = elapsed() + (lease ? TWIN_ORIGINAL_ESTIMATE_MS : TWIN_ORIGINAL_SIMULATION_MS);
+    } else if (lease && originalPending() && code !== 128) return false;
     const directional = isTwinDirection(code);
     if (directional) {
       if (controlMode !== 'physical') durationMs ??= limits.defaultDurationMs;
@@ -581,9 +608,10 @@ export function createTwinSync({ vehicleId, api, connect, sessionValid, onChange
 
   return { arm, canArm, stop, send, armed: () => state.armed,
     stopping: () => stopPending,
-    canSend: code => state.armed && canArm() && catalog.has(code) && !demo && !remoteDemo,
+    canSend: code => state.armed && canArm() && catalog.has(code) && !demo && !remoteDemo &&
+      (!originalPending() || (code !== 64 && (!lease || code === 128))),
     play(id) {
-      return state.armed && canArm() && !demo && !remoteDemo &&
+      return state.armed && canArm() && !demo && !remoteDemo && !(lease && originalPending()) &&
         state.demos.some(item => item.id_demo === id) && enqueue({ demoId: id });
     },
     leave() {

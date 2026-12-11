@@ -203,8 +203,8 @@ export function mountTwinConsole({ signal, voiceToken, platform = () => null }) 
     select('.twin-remote-history').hidden = !remote || !monitoring || !realState;
     localHistory.hidden = remote || !monitoring;
     inputs.hidden = monitoring;
-    select('[data-q6-local-only]').hidden = !remote;
-    select('[data-sensor-code="64"]').disabled = remote;
+    select('[data-q6-local-only]').hidden = !remote || realState?.codes.includes(64);
+    select('[data-sensor-code="64"]').disabled = remote && !real?.canSend(64);
     for (const panel of panels) {
       panel.hidden = panel.dataset.twinPanel !== input.value ||
         (remote && !realState?.armed && !retainGestures());

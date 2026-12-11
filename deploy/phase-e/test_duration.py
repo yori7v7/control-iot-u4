@@ -21,6 +21,8 @@ from app.platform43 import operations
         (1, "manual", 5001, False),
         (1, "manual", None, None),
         (0, None, None, None),
+        (64, "manual", 300, 300),
+        (64, "voz", 500, False),
     ],
 )
 def test_recorded_duration(monkeypatch, code, source, requested, accepted):
@@ -43,7 +45,7 @@ def test_recorded_duration(monkeypatch, code, source, requested, accepted):
     state = SimpleNamespace(
         websocket_manager=SimpleNamespace(
             physical=object(), dispatch=False, broadcast=broadcast,
-            dispatch_status=lambda _: {"demo_original_pendiente": False},
+            dispatch_status=lambda _: {"demo_original": False, "demo_original_pendiente": False},
         ),
         platform_lock=asyncio.Lock(),
         demo_execution_manager=SimpleNamespace(is_active=lambda _: False),

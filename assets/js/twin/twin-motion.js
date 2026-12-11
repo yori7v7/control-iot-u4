@@ -33,6 +33,10 @@ const directions = {
 export const isTwinDirection = code => Object.hasOwn(directions, code);
 const neutral = [0, 0];
 const demoSteps = [[1, 700], [5, 900], [0, 300], [8, 550], [10, 900], [2, 650]];
+export const TWIN_ORIGINAL_PULSE_MS = 300;
+export const TWIN_ORIGINAL_SIMULATION_MS = demoSteps.reduce((total, [, ms]) => total + ms, 0);
+export const TWIN_ORIGINAL_ESTIMATE_MS = 15000;
+const physicalDemoSteps = demoSteps.map(([code, ms]) => [code, ms * TWIN_ORIGINAL_ESTIMATE_MS / TWIN_ORIGINAL_SIMULATION_MS]);
 const turnRadiusMeters = 0.085;
 const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 const limits = TWIN_MOTION_LIMITS;
@@ -169,9 +173,15 @@ export function createTwinMotion(model, {
     advance();
     if (code === 64 && order?.kind === 'demostracion') return snapshot();
     if (directional) order = { ...makeOrder([[code, durationMs]], now), confirmed };
-    if (code === 64) order = makeOrder(demoSteps, now, 'demostracion');
+    if (code === 64) {
+      const steps = confirmed ? physicalDemoSteps : demoSteps;
+      const age = Math.max(0, Number(options?.demoAgeMs) || 0);
+      const estimated = makeOrder(steps, now - age, 'demostracion');
+      if (estimated.until > now) order = { ...estimated, confirmed };
+    }
     if (code === 16) lights = !lights;
     if (code === 32) fast = !fast;
+    if (code === 128 && confirmed && order?.kind === 'demostracion') cancel('interrumpido');
     if (code === 128 && hornUntil <= now) {
       const pulse = options?.durationMs;
       hornUntil = now + (Number.isInteger(pulse) && pulse > 0 ? Math.min(pulse, maxHornMs) : limits.hornMs);
