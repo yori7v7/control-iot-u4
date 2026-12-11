@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration','UpdateOriginal','RollbackOriginal','UpdateSupervisedOriginal','RollbackSupervisedOriginal')]
+    [ValidateSet('Validate','Install','Rollback','UpdateDuration','RollbackDuration','UpdateRelease','RollbackRelease')]
     [string]$Operation = 'Validate',
     [string]$BackupDirectory
 )
@@ -146,20 +146,18 @@ if ($Operation -in @('UpdateDuration', 'RollbackDuration')) {
     return
 }
 
-if ($Operation -in @('UpdateOriginal', 'RollbackOriginal', 'UpdateSupervisedOriginal', 'RollbackSupervisedOriginal')) {
+if ($Operation -in @('UpdateRelease', 'RollbackRelease')) {
     $expected = @('app/platform43/operations.py', 'app/platform43/physical_e.py', 'app/platform43/sockets.py')
-    $supervised = $Operation -in @('UpdateSupervisedOriginal', 'RollbackSupervisedOriginal')
-    if ($supervised) { $expected = @('app/platform43/physical_e.py', 'app/platform43/sockets.py') }
-    $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'original.json') -Raw | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release.json') -Raw | ConvertFrom-Json
     $payload = Join-Path $PSScriptRoot 'payload'
-    $rollback = $Operation -in @('RollbackOriginal', 'RollbackSupervisedOriginal')
+    $rollback = $Operation -eq 'RollbackRelease'
     if ($rollback) {
         $payload = (Resolve-Path -LiteralPath $BackupDirectory).Path
-        if (-not $payload.StartsWith($backupRoot + '\original-', [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'Selecciona el respaldo de DEMO original informado por el instalador.'
+        if (-not $payload.StartsWith($backupRoot + '\release-', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Selecciona el respaldo de la actualizacion informado por el instalador.'
         }
     }
-    if ($manifest.Count -ne $expected.Count) { throw 'Manifiesto de DEMO original invalido.' }
+    if ($manifest.Count -ne $expected.Count) { throw 'Manifiesto de actualizacion invalido.' }
     $python = Join-Path $release '.venv\Scripts\python.exe'
     foreach ($name in $expected) {
         $entries = @($manifest | Where-Object path -eq $name)
@@ -175,12 +173,8 @@ if ($Operation -in @('UpdateOriginal', 'RollbackOriginal', 'UpdateSupervisedOrig
         & $python -B -c 'import ast, sys; from pathlib import Path; p = Path(sys.argv[1]); ast.parse(p.read_bytes(), str(p))' $source
         if ($LASTEXITCODE -ne 0) { throw "Error de sintaxis en $name." }
     }
-    if ((Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.verified')) -or
-        (Test-Path -LiteralPath (Join-Path $state 'dispatch.q6.supervised'))) {
-        throw 'El permiso fisico de Q6 debe estar ausente durante la instalacion.'
-    }
     Read-Health $true
-    $saved = Join-Path $backupRoot ('original-' + [guid]::NewGuid().ToString('N'))
+    $saved = Join-Path $backupRoot ('release-' + [guid]::NewGuid().ToString('N'))
     foreach ($name in $expected) {
         $copy = Join-Path $saved $name
         New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
