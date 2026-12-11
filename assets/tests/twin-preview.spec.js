@@ -8,6 +8,8 @@ const views = {
   Superior: 'superior', Inferior: 'inferior',
 };
 
+test.use({ deviceScaleFactor: 0.5 });
+
 const afterPaint = page => page.evaluate(() => new Promise(resolve => {
   requestAnimationFrame(() => requestAnimationFrame(resolve));
 }));
@@ -107,7 +109,6 @@ test('el DEMO local muestra movimiento, auxiliares, duración y STOP sin transpo
   await expect(last).toHaveText('Avanzar');
   await expect(page.locator('#demo-speed')).toHaveText(/3[.,]5 cm\/s/);
   await expect(center).toBeDisabled();
-  await expect(page.locator('#demo-fps')).toHaveText(/^\d+$/);
   await page.getByRole('button', { name: 'Restablecer' }).click();
   await expect(last).toHaveText('Avanzar');
   await expect(status).toHaveText('Avanzar');
@@ -138,6 +139,7 @@ test('el DEMO local muestra movimiento, auxiliares, duración y STOP sin transpo
   const demo = page.getByRole('button', { name: 'DEMO original' });
   await demo.click();
   await expect(status).toHaveText('Demostración estimada');
+  await expect(page.locator('#demo-fps')).toHaveText(/^\d+$/);
   await stop.click();
   await expect(status).toHaveText('Detenido');
   await demo.click();
