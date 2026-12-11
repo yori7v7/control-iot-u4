@@ -18,7 +18,7 @@ const firmware = ['Excavadora_IoT_AWS.ino', 'PhaseEControl.h'].map(name => sketc
 const test = 'tests/test_phase_e.py';
 const sha = text => createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
 const manifest = { base, files: [] };
-const previousRelease = '543a680';
+const previousRelease = '3ef99c1';
 const release = join(output, 'release-ec2');
 for (const path of app) {
   const previous = path.endsWith('/physical_e.py') ? null : sha(git('show', base + ':' + path));

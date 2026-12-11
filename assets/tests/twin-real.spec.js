@@ -177,7 +177,12 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
         if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 });
         if (route.request().postDataJSON().permiso_control) {
           renewedAt.push(Date.now());
-          if (socketTurns) fallbackRenewals++;
+          if (socketTurns) {
+            fallbackRenewals++;
+            if (slowRenewals && droppedRenewal) {
+              await new Promise(resolve => setTimeout(resolve, 1120));
+            }
+          }
           if (slowRenewals && !socketTurns) {
             await new Promise(resolve => setTimeout(resolve, 1600));
             slowRenewalsCompleted++;
@@ -274,6 +279,19 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
     await expect(gestureStatus).toContainText('Calibración lista. Habilita');
     expect(posts).toHaveLength(0);
     const heartbeat = page.waitForEvent('worker');
+    if (socketTurns) {
+      await page.evaluate(() => {
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, ...args) {
+          if (message.type === 'pulse' && window.delayTurnPulse) {
+            if (message.probe === undefined) return;
+            window.delayTurnPulse = false;
+            window.turnProbeConfirmed = true;
+          }
+          return send.call(this, message, ...args);
+        };
+      });
+    }
     await arm.click();
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await heartbeat;
@@ -313,6 +331,7 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
     sign(3);
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await expect(video).toBeVisible();
+    if (socketTurns) await page.evaluate(() => { window.delayTurnPulse = true; });
     slowRenewals = true;
     let releaseHealth;
     await page.route('**/voice/lab/health', async route => {
@@ -327,7 +346,10 @@ test(`comprador y MONITOREO correlacionan ACK físico con renovación ${socketTu
     releaseHealth();
     await expect(page.locator('[data-record]')).toBeEnabled();
     await expect.poll(() => slowRenewalsCompleted).toBeGreaterThanOrEqual(2);
-    if (socketTurns) expect(droppedRenewal).toBe(true);
+    if (socketTurns) {
+      expect(droppedRenewal).toBe(true);
+      await expect.poll(() => page.evaluate(() => window.turnProbeConfirmed)).toBe(true);
+    }
     await expect(page.locator('[data-arm-status]')).toHaveText('Control habilitado');
     await page.evaluate(() => {
       const media = navigator.mediaDevices;

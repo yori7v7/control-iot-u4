@@ -89,3 +89,60 @@ test('una revocación no inicia otro turno ni reintenta el permiso revocado', as
   assert.equal(calls, 1);
   assert.deepEqual(reasons, ['El servidor revocó el turno físico.']);
 });
+
+test('comprueba la página tras una respuesta válida cuando se atrasó el pulso del worker', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const grant = Date.now();
+  const failures = [];
+  const deadlines = [];
+  let lastPulse = grant;
+  let probes = 0;
+  t.after(maintainLease({
+    async maintainPhysicalControl(permit) {
+      await new Promise(resolve => setTimeout(resolve, 1450));
+      return { permiso_control: permit, vigencia_ms: 3350 };
+    },
+  }, 'vigente', grant, reason => failures.push(reason), {
+    ownerAlive: () => Date.now() - lastPulse < 1800,
+    confirmOwner: async budget => {
+      assert.equal(budget, 1400);
+      probes++;
+      lastPulse = Date.now();
+      return true;
+    },
+    onProof: deadline => deadlines.push(deadline),
+  }));
+  t.mock.timers.tick(650);
+  t.mock.timers.tick(1450);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(probes, 1);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(deadlines, [grant + 4000]);
+});
+
+test('una respuesta válida no prolonga el turno si la página no contesta antes del vencimiento previo', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const grant = Date.now();
+  const failures = [];
+  const deadlines = [];
+  t.after(maintainLease({
+    async maintainPhysicalControl(permit) {
+      await new Promise(resolve => setTimeout(resolve, 1450));
+      return { permiso_control: permit, vigencia_ms: 3350 };
+    },
+  }, 'vigente', grant, reason => failures.push(reason), {
+    ownerAlive: () => Date.now() - grant < 1800,
+    confirmOwner: ms => new Promise(resolve => setTimeout(() => resolve(false), ms)),
+    onProof: deadline => deadlines.push(deadline),
+  }));
+  t.mock.timers.tick(650);
+  t.mock.timers.tick(1450);
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(1400);
+  await Promise.resolve();
+  assert.deepEqual(failures, ['La página dejó de responder antes de confirmar la renovación.']);
+  assert.deepEqual(deadlines, []);
+});

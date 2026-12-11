@@ -14,7 +14,8 @@ export function leaseDeadline(proof, started, received = leaseClock()) {
 }
 
 export function maintainLease(api, permit, grantedSince, onLost, {
-  ownerAlive = () => true, clock = Date.now, initialUntil = grantedSince + LEASE_MS, onProof = () => {},
+  ownerAlive = () => true, confirmOwner = async () => false, clock = Date.now,
+  initialUntil = grantedSince + LEASE_MS, onProof = () => {},
 } = {}) {
   const scope = new AbortController();
   let expires = initialUntil;
@@ -44,9 +45,18 @@ export function maintainLease(api, permit, grantedSince, onLost, {
         signal: scope.signal, timeoutMs: Math.min(REQUEST_MS, budget),
       });
       if (scope.signal.aborted) return;
-      if (result.permiso_control !== permit || !ownerAlive()) {
-        fail('El turno físico dejó de estar vigente.');
+      if (result.permiso_control !== permit) {
+        fail('La respuesta de renovación no corresponde al turno físico.');
         return;
+      }
+      if (!ownerAlive()) {
+        const remaining = expires - clock();
+        const confirmed = remaining > 0 && await confirmOwner(remaining);
+        if (scope.signal.aborted) return;
+        if (!confirmed || !ownerAlive() || clock() >= expires) {
+          fail('La página dejó de responder antes de confirmar la renovación.');
+          return;
+        }
       }
       // A reply confirms that the server renewed this exact permit before it expired.
       expires = leaseDeadline(result, started, clock());
@@ -89,7 +99,7 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
   const pageApi = renewWithFallback(api, renew);
   let worker;
   try {
-    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=3', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./physical-heartbeat-worker.js?v=4', import.meta.url), { type: 'module' });
   } catch {
     return maintainLease(pageApi, permit, grantedSince, onLost, settings);
   }
@@ -124,7 +134,7 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
   const boot = setTimeout(usePage, OWNER_PULSE_MS * 2);
   const pulse = setInterval(() => {
     if (!ownerAlive()) fail('La conexión o la sesión dejaron de estar activas.');
-    else worker.postMessage({ type: 'pulse' });
+    else worker.postMessage({ type: 'pulse', at: leaseClock() });
   }, OWNER_PULSE_MS);
   worker.addEventListener('error', () => {
     if (workerReady) fail('Se interrumpió la supervisión del turno físico.');
@@ -138,13 +148,21 @@ export function startBrowserHeartbeat(configuration, api, permit, grantedSince, 
     }
     else if (data.type === 'lost') fail(data.reason);
     else if (data.type === 'proof') onProof(data.until);
+    else if (data.type === 'owner_probe' && ownerAlive()) {
+      worker.postMessage({ type: 'pulse', at: leaseClock(), probe: data.id });
+    }
     else if (data.type === 'renew' && renew && ownerAlive()) {
       void renew(permit, { timeoutMs: data.timeoutMs }).then(
-        proof => { if (!closed) worker.postMessage({ type: 'result', id: data.id, proof }); },
+        proof => {
+          if (closed) return;
+          if (!ownerAlive()) { fail('La conexión o la sesión dejaron de estar activas.'); return; }
+          worker.postMessage({ type: 'result', id: data.id, proof, at: leaseClock() });
+        },
         error => { if (!closed) worker.postMessage({ type: 'result', id: data.id, status: error.status }); },
       );
     }
   });
-  worker.postMessage({ type: 'start', configuration, permit, grantedSince, initialUntil, useSocket: Boolean(renew) });
+  worker.postMessage({ type: 'start', configuration, permit, grantedSince, initialUntil,
+    useSocket: Boolean(renew), at: leaseClock() });
   return close;
 }
